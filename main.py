@@ -1,9 +1,9 @@
+import os
 import datetime
 import requests
 import flet as ft
 
 # Gráficos (PieChart, BarChart, etc.) vivem no pacote separado "flet-charts"
-# desde que foram removidos do núcleo do Flet. Instale com: pip install flet-charts
 try:
     import flet_charts as fc
     PieChart = fc.PieChart
@@ -13,10 +13,11 @@ except ImportError as import_err:
     fc = None
     PieChart = None
     PieChartSection = None
-    print(f"[Heliban] AVISO: não foi possível importar flet_charts ({import_err}). "
-          f"O gráfico de pizza ficará indisponível até rodar: pip install flet-charts")
+    print(f"[Heliban] AVISO: não foi possível importar flet_charts ({import_err}).")
 
 # ── Configuração do Firebase Realtime Database ──────────────────────────────
+# ATENÇÃO: Se este deploy for para o seu amigo, altere a URL abaixo para:
+# "https://heliban-app-2026-default-rtdb.firebaseio.com"
 FIREBASE_URL = "https://heliban-default-rtdb.firebaseio.com"
 
 CATEGORIES_CACHE = {
@@ -150,20 +151,16 @@ def main(page: ft.Page):
         on_change=on_date_change,
     )
 
-
     date_button = ft.OutlinedButton(
         content=ft.Row([ft.Icon(ft.Icons.CALENDAR_TODAY, size=16), date_label], spacing=6, tight=True),
         on_click=lambda e: (None if date_picker.open else page.show_dialog(date_picker)),
         expand=True,
     )
 
-    # ── Diálogo Único Unificado (Garante remoção limpa do overlay) ───────────
+    # ── Diálogo Único Unificado ──────────────────────────────────────────────
     main_dialog = ft.AlertDialog(modal=True, content=ft.Container())
 
     def present_main_dialog():
-        # Se o diálogo já está aberto (ex.: trocando do seletor de tipo para
-        # o formulário), só atualiza o conteúdo. show_dialog() levantaria
-        # RuntimeError se chamado com o diálogo já aberto.
         if main_dialog.open:
             main_dialog.update()
         else:
@@ -191,7 +188,6 @@ def main(page: ft.Page):
         date_val = selected_date["value"].strftime("%Y-%m-%d")
         desc_val = desc_input.value.strip() or cat_val
 
-        # Fecha o diálogo único
         page.pop_dialog()
 
         add_transaction_db(tx_type, val, cat_val, date_val, desc_val)
@@ -408,7 +404,6 @@ def main(page: ft.Page):
             state["report_month"] = year_month
             navigate_to("Reports")
 
-        # Meses com transações registradas + mês atual e mês selecionado (garante que sempre apareçam)
         available_months = sorted(
             {t["date"][:7] for t in all_transactions if len(t["date"]) >= 7}
             | {today.strftime("%Y-%m"), selected_month},
@@ -439,9 +434,6 @@ def main(page: ft.Page):
                 )
 
             use_pie = state["chart_style"] == "Pizza" and PieChart is not None and PieChartSection is not None
-            if state["chart_style"] == "Pizza" and not use_pie:
-                print("[Heliban] Estilo 'Pizza' selecionado, mas PieChart/PieChartSection "
-                      "estão indisponíveis (import falhou) — exibindo gráfico de barras como fallback.")
 
             if use_pie:
                 sections = []
@@ -531,4 +523,21 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    ft.app(target=main, view=ft.AppView.WEB_BROWSER, port=10000, host="0.0.0.0")
+    # Configura porta e host dinamicamente para funcionar no Render / Railway e localmente
+    port = int(os.environ.get("PORT", 8550))
+    is_cloud = "PORT" in os.environ
+
+    if hasattr(ft, "run"):
+        ft.run(
+            main,
+            view=ft.AppView.WEB_BROWSER if is_cloud else None,
+            host="0.0.0.0" if is_cloud else "127.0.0.1",
+            port=port,
+        )
+    else:
+        ft.app(
+            target=main,
+            view=ft.AppView.WEB_BROWSER if is_cloud else None,
+            host="0.0.0.0" if is_cloud else "127.0.0.1",
+            port=port,
+        )
