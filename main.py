@@ -1,481 +1,345 @@
 import os
-import calendar
-import datetime
+from datetime import datetime
 import requests
 import flet as ft
 
-# Gráficos (PieChart, BarChart, etc.) vivem no pacote separado "flet-charts"
 try:
-    import flet_charts as fc
-    PieChart = fc.PieChart
-    PieChartSection = fc.PieChartSection
-    print(f"[Heliban] flet_charts importado com sucesso: {fc.__file__}")
-except ImportError as import_err:
-    fc = None
-    PieChart = None
-    PieChartSection = None
-    print(f"[Heliban] AVISO: não foi possível importar flet_charts ({import_err}).")
+    import flet_charts as ftc
+    HAS_CHARTS = True
+except ImportError:
+    HAS_CHARTS = False
 
-# ── Configuração do Firebase Realtime Database (Mantendo seu histórico) ───────
 FIREBASE_URL = "https://heliban-default-rtdb.firebaseio.com"
 
-CATEGORIES_CACHE = {
-    "Receita": ["Salário", "Investimentos", "Freelance", "Outros"],
-    "Gasto": ["Alimentação", "Transporte", "Moradia", "Lazer", "Saúde", "Educação", "Impostos", "Outros"]
-}
-
-MESES_PT = [
-    "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
-    "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"
+CATEGORY_COLORS = [
+    "#1E3A8A", "#10B981", "#F59E0B", "#EF4444", "#8B5CF6",
+    "#EC4899", "#06B6D4", "#84CC16", "#F97316", "#6366F1",
 ]
 
-def month_label(year_month: str) -> str:
-    """Converte 'YYYY-MM' em 'Mês de AAAA' (ex.: '2026-11' -> 'Novembro de 2026')."""
-    year, month = year_month.split("-")
-    return f"{MESES_PT[int(month) - 1]} de {year}"
+MONTH_NAMES_PT = {
+    1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+    5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
+    9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro",
+}
 
-def shift_month(year_month: str, delta: int) -> str:
-    """Soma/subtrai `delta` meses de uma string 'YYYY-MM'."""
-    year, month = map(int, year_month.split("-"))
-    idx = (year * 12 + (month - 1)) + delta
-    new_year, new_month = divmod(idx, 12)
-    return f"{new_year:04d}-{new_month + 1:02d}"
+
+def current_ym() -> str:
+    return datetime.now().strftime("%Y-%m")
+
+
+def shift_month(ym: str, delta: int) -> str:
+    y, m = map(int, ym.split("-"))
+    m += delta
+    while m > 12:
+        m -= 12
+        y += 1
+    while m < 1:
+        m += 12
+        y -= 1
+    return f"{y:04d}-{m:02d}"
+
+
+def month_label(ym: str) -> str:
+    y, m = map(int, ym.split("-"))
+    return f"{MONTH_NAMES_PT[m]} {y}"
+
+
+def normalize_date_iso(date_str: str) -> str:
+    """Converte DD-MM-YYYY ou DD/MM/YYYY para YYYY-MM-DD para ordenação e filtro."""
+    s = (date_str or "").strip().replace("/", "-")
+    parts = s.split("-")
+    if len(parts) == 3:
+        if len(parts[0]) == 2 and len(parts[2]) == 4:
+            return f"{parts[2]}-{parts[1].zfill(2)}-{parts[0].zfill(2)}"
+        if len(parts[0]) == 4:
+            return f"{parts[0]}-{parts[1].zfill(2)}-{parts[2].zfill(2)}"
+    return datetime.now().strftime("%Y-%m-%d")
+
 
 def format_date_br(date_str: str) -> str:
-    """Converte 'YYYY-MM-DD' em 'DD-MM-AAAA' para exibição mantendo compatibilidade com dados antigos."""
-    parts = date_str.split("-")
-    if len(parts) == 3 and len(parts[0]) == 4:
-        return f"{parts[2]}-{parts[1]}-{parts[0]}"
-    return date_str
+    """Exibe sempre no formato DD-MM-YYYY."""
+    iso = normalize_date_iso(date_str)
+    y, m, d = iso.split("-")
+    return f"{d}-{m}-{y}"
 
-def parse_date_iso(date_str: str) -> datetime.date:
-    """Converte 'YYYY-MM-DD' (ou 'DD-MM-YYYY') em objeto datetime.date."""
-    parts = date_str.split("-")
-    if len(parts) == 3:
-        if len(parts[0]) == 4:
-            return datetime.date(int(parts[0]), int(parts[1]), int(parts[2]))
-        return datetime.date(int(parts[2]), int(parts[1]), int(parts[0]))
-    return datetime.date.today()
 
-# ── Funções de Comunicação com a Nuvem (Firebase) ───────────────────────────
+# ── Acesso ao Firebase Realtime Database ──────────────────────────────────────
 def get_transactions():
     try:
-        response = requests.get(f"{FIREBASE_URL}/transactions.json", timeout=5)
-        data = response.json()
-        if not data:
+        res = requests.get(f"{FIREBASE_URL}/transactions.json", timeout=10)
+        data = res.json()
+        if not data or not isinstance(data, dict):
             return []
-        
-        tx_list = []
-        for key, value in data.items():
-            try:
-                tx_list.append({
-                    "id": key,
-                    "type": value.get("type", "Gasto"),
-                    "amount": float(value.get("amount", 0.0)),
-                    "category": value.get("category", "Outros"),
-                    "date": value.get("date", ""),
-                    "desc": value.get("desc", ""),
-                })
-            except (TypeError, ValueError, AttributeError) as item_err:
-                print(f"Registro {key} ignorado (dado inválido):", item_err)
+        txs = []
+        for tid, item in data.items():
+            if not isinstance(item, dict):
                 continue
-        return sorted(tx_list, key=lambda x: x["date"], reverse=True)
-    except Exception as e:
-        print("Erro ao buscar transações:", e)
+            txs.append({
+                "id": tid,
+                "type": item.get("type", "Gasto"),
+                "desc": item.get("desc", ""),
+                "amount": float(item.get("amount", 0.0)),
+                "category": item.get("category", "Outros"),
+                "date": normalize_date_iso(item.get("date", "")),
+            })
+        txs.sort(key=lambda x: x["date"], reverse=True)
+        return txs
+    except Exception:
         return []
 
-def add_transaction_db(tx_type, amount, category, date_str, desc):
+
+def add_transaction(tx_data: dict):
+    requests.post(f"{FIREBASE_URL}/transactions.json", json=tx_data, timeout=10)
+
+
+def update_transaction(tid: str, tx_data: dict):
+    requests.put(f"{FIREBASE_URL}/transactions/{tid}.json", json=tx_data, timeout=10)
+
+
+def delete_transaction(tid: str):
+    requests.delete(f"{FIREBASE_URL}/transactions/{tid}.json", timeout=10)
+
+
+def get_categories():
+    default_cats = {
+        "Gasto": ["Alimentação", "Transporte", "Moradia", "Lazer", "Saúde", "Outros"],
+        "Receita": ["Salário", "Freelance", "Vendas", "Investimentos", "Outros"],
+    }
     try:
-        payload = {
-            "type": tx_type,
-            "amount": amount,
-            "category": category,
-            "date": date_str,
-            "desc": desc,
+        res = requests.get(f"{FIREBASE_URL}/categories.json", timeout=10)
+        data = res.json()
+        if not data or not isinstance(data, dict):
+            return default_cats
+        return {
+            "Gasto": data.get("Gasto", default_cats["Gasto"]),
+            "Receita": data.get("Receita", default_cats["Receita"]),
         }
-        requests.post(f"{FIREBASE_URL}/transactions.json", json=payload, timeout=5)
-    except Exception as e:
-        print("Erro ao adicionar transação:", e)
-
-def update_transaction_db(tx_id, tx_type, amount, category, date_str, desc):
-    try:
-        payload = {
-            "type": tx_type,
-            "amount": amount,
-            "category": category,
-            "date": date_str,
-            "desc": desc,
-        }
-        requests.patch(f"{FIREBASE_URL}/transactions/{tx_id}.json", json=payload, timeout=5)
-    except Exception as e:
-        print("Erro ao atualizar transação:", e)
-
-def delete_transaction_db(tx_id):
-    try:
-        requests.delete(f"{FIREBASE_URL}/transactions/{tx_id}.json", timeout=5)
-    except Exception as e:
-        print("Erro ao excluir transação:", e)
-
-def get_categories(tx_type):
-    try:
-        response = requests.get(f"{FIREBASE_URL}/categories/{tx_type}.json", timeout=3)
-        data = response.json()
-        if not data:
-            return CATEGORIES_CACHE.get(tx_type, ["Outros"])
-        
-        cats = list(data.values())
-        CATEGORIES_CACHE[tx_type] = cats
-        return cats
-    except Exception as e:
-        print("Erro ao buscar categorias:", e)
-        return CATEGORIES_CACHE.get(tx_type, ["Outros"])
-
-def add_category_db(tx_type, name):
-    try:
-        requests.post(f"{FIREBASE_URL}/categories/{tx_type}.json", json=name, timeout=5)
-        if name not in CATEGORIES_CACHE[tx_type]:
-            CATEGORIES_CACHE[tx_type].append(name)
-    except Exception as e:
-        print("Erro ao adicionar categoria:", e)
-
-def delete_category_db(tx_type, name):
-    try:
-        res = requests.get(f"{FIREBASE_URL}/categories/{tx_type}.json", timeout=3).json()
-        if res:
-            for key, val in res.items():
-                if val == name:
-                    requests.delete(f"{FIREBASE_URL}/categories/{tx_type}/{key}.json", timeout=3)
-                    break
-        if name in CATEGORIES_CACHE[tx_type]:
-            CATEGORIES_CACHE[tx_type].remove(name)
-    except Exception as e:
-        print("Erro ao deletar categoria:", e)
+    except Exception:
+        return default_cats
 
 
-# ── Aplicação Principal ─────────────────────────────────────────────────────
+def save_categories(cats: dict):
+    requests.put(f"{FIREBASE_URL}/categories.json", json=cats, timeout=10)
+
+
+# ── Aplicação Principal ───────────────────────────────────────────────────────
 def main(page: ft.Page):
     page.title = "Heliban - Controle Financeiro"
     page.theme_mode = ft.ThemeMode.LIGHT
+    page.bgcolor = "#F3F4F6"
+    page.padding = 0
 
-    today = datetime.date.today()
-    current_ym = today.strftime("%Y-%m")
     state = {
-        "current_tab": "Home",
-        "chart_style": "Pizza",
-        "selected_month": current_ym,
+        "tab": 0,
+        "selected_ym": current_ym(),
+        "report_type": "Gasto",
+        "chart_mode": "pizza",
         "filter_category": None,
         "filter_type": None,
     }
-    selected_date = {"value": datetime.date.today()}
-    editing_tx_id = {"value": None}
 
-    date_label = ft.Text(datetime.date.today().strftime("%d-%m-%Y"), size=14)
+    main_dialog = ft.AlertDialog(modal=True, content=ft.Container())
 
-    def on_date_change(e):
-        if e.control.value:
-            d = e.control.value
-            if isinstance(d, datetime.datetime):
-                d = d.date()
-            selected_date["value"] = d
-            date_label.value = d.strftime("%d-%m-%Y")
-            page.update()
-
-    date_picker = ft.DatePicker(
-        value=datetime.date.today(),
-        first_date=datetime.date(2020, 1, 1),
-        last_date=datetime.date(2030, 12, 31),
-        on_change=on_date_change,
-    )
-
-    date_button = ft.OutlinedButton(
-        content=ft.Row([ft.Icon(ft.Icons.CALENDAR_TODAY, size=16), date_label], spacing=6, tight=True),
-        on_click=lambda e: (None if date_picker.open else page.show_dialog(date_picker)),
-        expand=True,
-    )
-
-    # ── Diálogos (Formulário e Alerta de Variação separados) ─────────────────
-main_dialog = ft.AlertDialog(modal=True, content=ft.Container())
-variation_dialog = ft.AlertDialog(modal=True, content=ft.Container())
-
-def present_main_dialog():
-    if main_dialog.open:
-        main_dialog.update()
-    else:
-        page.show_dialog(main_dialog)
-
-def close_dialog(e=None):
-    if main_dialog.open:
-        page.pop_dialog()
-    page.update()
-
-def close_variation_dialog(e=None):
-    if variation_dialog.open:
-        page.pop_dialog()
-
-def show_variation_popup(category: str, target_ym: str):
-    """Compara o gasto total da categoria no mês com o mês anterior e exibe pop-up se houver variação."""
-    prev_ym = shift_month(target_ym, -1)
-    all_tx = get_transactions()
-
-    prev_total = sum(
-        t["amount"] for t in all_tx
-        if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == prev_ym
-    )
-    curr_total = sum(
-        t["amount"] for t in all_tx
-        if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == target_ym
-    )
-
-    if prev_total <= 0:
-        return
-
-    diff = curr_total - prev_total
-    pct = (diff / prev_total) * 100
-
-    if abs(pct) < 0.05:
-        return
-
-    aumentou = pct > 0
-    acao_txt = "aumentou" if aumentou else "diminuiu"
-    cor_alerta = "#EF4444" if aumentou else "#10B981"
-    icone_alerta = ft.Icons.TRENDING_UP if aumentou else ft.Icons.TRENDING_DOWN
-
-    variation_dialog.title = ft.Row([
-        ft.Icon(icone_alerta, color=cor_alerta, size=24),
-        ft.Text("Alerta de Variação", size=17, weight=ft.FontWeight.BOLD, color=cor_alerta),
-    ], spacing=8)
-    variation_dialog.content = ft.Column([
-        ft.Text(
-            f"A despesa com {category} {acao_txt} em {abs(pct):.1f}% em relação a {month_label(prev_ym)}.",
-            size=14,
-            weight=ft.FontWeight.W_500,
-        ),
-        ft.Container(
-            content=ft.Column([
-                ft.Text(f"• {month_label(prev_ym)}: R$ {prev_total:.2f}", size=13, color="#4B5563"),
-                ft.Text(f"• {month_label(target_ym)}: R$ {curr_total:.2f}", size=13, weight=ft.FontWeight.BOLD),
-            ], spacing=4),
-            bgcolor="#F3F4F6",
-            padding=10,
-            border_radius=8,
-        ),
-    ], tight=True, spacing=12, width=300)
-    variation_dialog.actions = [
-        ft.FilledButton("OK", on_click=close_variation_dialog, style=ft.ButtonStyle(bgcolor="#1E3A8A", color="white")),
-    ]
-    variation_dialog.actions_alignment = ft.MainAxisAlignment.END
-    page.show_dialog(variation_dialog)
-
-    def open_form(tx_type: str, tx_to_edit: dict = None):
-        current_tx_type["value"] = tx_type
-        is_receita = (tx_type == "Receita")
-
-        cats = get_categories(tx_type)
-        if tx_to_edit and tx_to_edit["category"] not in cats:
-            cats = [tx_to_edit["category"]] + cats
-
-        category_dropdown.options = [ft.dropdown.Option(c) for c in cats]
-
-        if tx_to_edit:
-            editing_tx_id["value"] = tx_to_edit["id"]
-            category_dropdown.value = tx_to_edit["category"]
-            d_obj = parse_date_iso(tx_to_edit["date"])
-            selected_date["value"] = d_obj
-            date_label.value = d_obj.strftime("%d-%m-%Y")
-            amount_input.value = f"{tx_to_edit['amount']:.2f}".replace(".", ",")
-            desc_input.value = tx_to_edit["desc"]
-            titulo_form = f"Editar {'Receita' if is_receita else 'Despesa'}"
+    def present_main_dialog():
+        if main_dialog.open:
+            main_dialog.update()
         else:
-            editing_tx_id["value"] = None
-            category_dropdown.value = cats[0] if cats else None
+            page.show_dialog(main_dialog)
 
-            # Se estiver visualizando um mês anterior, sugere uma data dentro daquele mês
-            sel_ym = state["selected_month"]
-            if sel_ym == today.strftime("%Y-%m"):
-                default_d = today
+    def close_dialog(e=None):
+        if main_dialog.open:
+            page.pop_dialog()
+
+    def show_snack(msg: str, color: str = "#10B981"):
+        page.snack_bar = ft.SnackBar(ft.Text(msg, color="white"), bgcolor=color)
+        page.snack_bar.open = True
+        page.update()
+
+    # ── Formulário de Novo / Editar Lançamento ────────────────────────────────
+    def open_form(tx_type: str, edit_tx: dict = None):
+        cats = get_categories()
+        cat_options = cats.get(tx_type, ["Outros"])
+        is_edit = edit_tx is not None
+
+        initial_cat = edit_tx["category"] if is_edit else (cat_options[0] if cat_options else "Outros")
+        if initial_cat not in cat_options:
+            cat_options = cat_options + [initial_cat]
+
+        desc_field = ft.TextField(
+            label="Descrição",
+            value=edit_tx["desc"] if is_edit else "",
+            autofocus=True,
+        )
+        amount_field = ft.TextField(
+            label="Valor (R$)",
+            value=f"{edit_tx['amount']:.2f}" if is_edit else "",
+            keyboard_type=ft.KeyboardType.NUMBER,
+        )
+        cat_dropdown = ft.Dropdown(
+            label="Categoria",
+            value=initial_cat,
+            options=[ft.dropdown.Option(c) for c in cat_options],
+        )
+        date_field = ft.TextField(
+            label="Data (DD-MM-AAAA)",
+            value=format_date_br(edit_tx["date"]) if is_edit else datetime.now().strftime("%d-%m-%Y"),
+        )
+
+        def save_transaction(e):
+            desc = (desc_field.value or "").strip()
+            raw_val = (amount_field.value or "").replace(",", ".").strip()
+            try:
+                val = float(raw_val)
+            except ValueError:
+                show_snack("Digite um valor numérico válido.", "#EF4444")
+                return
+
+            if not desc or val <= 0:
+                show_snack("Preencha a descrição e um valor maior que zero.", "#EF4444")
+                return
+
+            iso_date = normalize_date_iso(date_field.value)
+            chosen_cat = cat_dropdown.value or "Outros"
+
+            payload = {
+                "type": tx_type,
+                "desc": desc,
+                "amount": round(val, 2),
+                "category": chosen_cat,
+                "date": iso_date,
+            }
+
+            if is_edit:
+                update_transaction(edit_tx["id"], payload)
             else:
-                y, m = map(int, sel_ym.split("-"))
-                max_day = calendar.monthrange(y, m)[1]
-                default_d = datetime.date(y, m, min(today.day, max_day))
+                add_transaction(payload)
 
-            selected_date["value"] = default_d
-            date_label.value = default_d.strftime("%d-%m-%Y")
-            amount_input.value = ""
-            desc_input.value = ""
-            titulo_form = f"Nova {'Receita' if is_receita else 'Despesa'}"
+            state["selected_ym"] = iso_date[:7]
+            close_dialog()
+            render_view()
+            show_snack("Lançamento atualizado!" if is_edit else "Lançamento salvo com sucesso!")
 
         main_dialog.title = ft.Text(
-            titulo_form,
-            size=18,
+            f"{'Editar' if is_edit else 'Novo'} {tx_type}",
             weight=ft.FontWeight.BOLD,
-            color="#10B981" if is_receita else "#EF4444"
+            color="#EF4444" if tx_type == "Gasto" else "#10B981",
         )
-        main_dialog.content = ft.Column([
-            ft.Row([ft.Icon(ft.Icons.GRID_VIEW_ROUNDED, color="#6B7280"), category_dropdown], spacing=8),
-            ft.Row([ft.Icon(ft.Icons.ATTACH_MONEY, color="#6B7280"), amount_input], spacing=8),
-            ft.Row([ft.Icon(ft.Icons.NOTES, color="#6B7280"), desc_input], spacing=8),
-            ft.Column([ft.Text("Data", size=12, color="#6B7280"), date_button], spacing=4),
-        ], tight=True, spacing=16, width=300)
+        main_dialog.content = ft.Column(
+            [desc_field, amount_field, cat_dropdown, date_field],
+            tight=True,
+            spacing=12,
+            width=320,
+        )
         main_dialog.actions = [
             ft.TextButton("Cancelar", on_click=close_dialog),
-            ft.FilledButton("Salvar", on_click=save_transaction, style=ft.ButtonStyle(bgcolor="#1E3A8A", color="white")),
+            ft.FilledButton(
+                "Salvar",
+                on_click=save_transaction,
+                style=ft.ButtonStyle(
+                    bgcolor="#EF4444" if tx_type == "Gasto" else "#10B981",
+                    color="white",
+                ),
+            ),
         ]
         main_dialog.actions_alignment = ft.MainAxisAlignment.END
         present_main_dialog()
 
-    def open_type_chooser(e=None):
-        main_dialog.title = ft.Text("O que deseja lançar?", size=16, weight=ft.FontWeight.BOLD, text_align=ft.TextAlign.CENTER)
-        main_dialog.content = ft.Container(
-            content=ft.Row([
-                ft.Container(
-                    content=ft.Column([
-                        ft.Icon(ft.Icons.ARROW_UPWARD, color="white", size=28),
-                        ft.Text("Receita", color="white", weight=ft.FontWeight.BOLD),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER, spacing=6),
-                    bgcolor="#10B981",
-                    padding=15,
-                    border_radius=12,
-                    expand=True,
-                    on_click=lambda e: open_form("Receita"),
-                    ink=True,
-                ),
-                ft.Container(
-                    content=ft.Column([
-                        ft.Icon(ft.Icons.ARROW_DOWNWARD, color="white", size=28),
-                        ft.Text("Gasto", color="white", weight=ft.FontWeight.BOLD),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER, spacing=6),
-                    bgcolor="#EF4444",
-                    padding=15,
-                    border_radius=12,
-                    expand=True,
-                    on_click=lambda e: open_form("Gasto"),
-                    ink=True,
-                ),
-            ], alignment=ft.MainAxisAlignment.SPACE_EVENLY, spacing=12),
-            height=110,
-            width=280,
-        )
-        main_dialog.actions = [ft.TextButton("Cancelar", on_click=close_dialog)]
-        main_dialog.actions_alignment = ft.MainAxisAlignment.CENTER
-        present_main_dialog()
+    def handle_delete_tx(tid: str):
+        delete_transaction(tid)
+        render_view()
+        show_snack("Lançamento excluído.", "#6B7280")
 
-    # ── Gerenciador de Categorias ─────────────────────────────────────────────
-    cat_type_state = {"value": "Gasto"}
-    new_cat_input = ft.TextField(label="Nova categoria", expand=True)
-    cat_list_col = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO)
-
-    def refresh_cat_list():
-        cat_list_col.controls.clear()
-        t = cat_type_state["value"]
-        for cat in get_categories(t):
-            cat_name = cat
-            cat_list_col.controls.append(
-                ft.Row([
-                    ft.Text(cat_name, expand=True, size=14),
-                    ft.IconButton(
-                        icon=ft.Icons.DELETE_OUTLINE,
-                        icon_color="#EF4444",
-                        on_click=lambda e, c=cat_name: delete_category(c),
-                    ),
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
-            )
-        page.update()
-
-    def add_category(e):
-        name = new_cat_input.value.strip()
-        t = cat_type_state["value"]
-        if name:
-            add_category_db(t, name)
-            new_cat_input.value = ""
-            refresh_cat_list()
-
-    def delete_category(cat_name):
-        t = cat_type_state["value"]
-        delete_category_db(t, cat_name)
-        refresh_cat_list()
-
-    def switch_cat_type(tx_type: str):
-        cat_type_state["value"] = tx_type
-        refresh_cat_list()
-
-    def open_cat_manager(e=None):
-        main_dialog.title = ft.Text("Gerenciar Categorias", weight=ft.FontWeight.BOLD)
-        main_dialog.content = ft.Column([
-            ft.Row([
-                ft.FilledButton("Receita", on_click=lambda e: switch_cat_type("Receita")),
-                ft.FilledButton("Gasto", on_click=lambda e: switch_cat_type("Gasto")),
-            ], spacing=8),
-            ft.Divider(),
-            ft.Row([
-                new_cat_input,
-                ft.IconButton(icon=ft.Icons.ADD_CIRCLE, icon_color="#1E3A8A", on_click=add_category),
-            ], spacing=4),
-            ft.Container(content=cat_list_col, height=200),
-        ], tight=True, spacing=10, width=300)
-        main_dialog.actions = [ft.FilledButton("Fechar", on_click=close_dialog)]
-        main_dialog.actions_alignment = ft.MainAxisAlignment.END
-        present_main_dialog()
-        refresh_cat_list()
-
-    # ── Seletor de Mês Compartilhado (Resumo e Relatórios) ────────────────────
-    def build_month_selector(all_transactions, target_tab: str):
-        selected_ym = state["selected_month"]
-        available_months = sorted(
-            {t["date"][:7] for t in all_transactions if len(t["date"]) >= 7}
-            | {today.strftime("%Y-%m"), selected_ym},
-            reverse=True,
-        )
-
-        def change_month(delta):
-            state["selected_month"] = shift_month(state["selected_month"], delta)
-            state["filter_category"] = None
-            state["filter_type"] = None
-            navigate_to(target_tab)
-
-        def set_month(year_month):
-            state["selected_month"] = year_month
-            state["filter_category"] = None
-            state["filter_type"] = None
-            navigate_to(target_tab)
-
-        return ft.Row([
-            ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="Mês anterior", on_click=lambda e: change_month(-1)),
-            ft.Dropdown(
-                value=selected_ym,
-                options=[ft.dropdown.Option(key=ym, text=month_label(ym)) for ym in available_months],
-                on_select=lambda e: set_month(e.control.value),
-                expand=True,
-            ),
-            ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="Próximo mês", on_click=lambda e: change_month(1)),
-        ], alignment=ft.MainAxisAlignment.CENTER)
-
-    # ── Telas ─────────────────────────────────────────────────────────────────
-    container = ft.Container(expand=True, padding=15)
-
-    def handle_delete_tx(tx_id):
-        delete_transaction_db(tx_id)
-        navigate_to(state["current_tab"])
-
-    def clear_category_filter(e=None):
-        state["filter_category"] = None
-        state["filter_type"] = None
-        navigate_to("Home")
-
-    def open_category_details(cat_name: str, tx_type: str):
-        state["filter_category"] = cat_name
-        state["filter_type"] = tx_type
-        if page.navigation_bar:
-            page.navigation_bar.selected_index = 0
-        navigate_to("Home")
-
-    def build_home():
+    # ── Tela 1: Resumo ────────────────────────────────────────────────────────
+    def build_summary_view():
+        ym = state["selected_ym"]
         all_transactions = get_transactions()
-        selected_ym = state["selected_month"]
-        month_transactions = [t for t in all_transactions if t["date"][:7] == selected_ym]
+        month_transactions = [t for t in all_transactions if t["date"][:7] == ym]
 
         receitas = sum(t["amount"] for t in month_transactions if t["type"] == "Receita")
         gastos = sum(t["amount"] for t in month_transactions if t["type"] == "Gasto")
         saldo = receitas - gastos
+
+        def change_month(delta: int):
+            state["selected_ym"] = shift_month(state["selected_ym"], delta)
+            state["filter_category"] = None
+            state["filter_type"] = None
+            render_view()
+
+        month_selector = ft.Container(
+            content=ft.Row(
+                [
+                    ft.IconButton(
+                        icon=ft.Icons.CHEVRON_LEFT,
+                        icon_color="#1E3A8A",
+                        on_click=lambda e: change_month(-1),
+                    ),
+                    ft.Text(
+                        month_label(ym),
+                        size=16,
+                        weight=ft.FontWeight.BOLD,
+                        color="#1E3A8A",
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.CHEVRON_RIGHT,
+                        icon_color="#1E3A8A",
+                        on_click=lambda e: change_month(1),
+                    ),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+            bgcolor="white",
+            border_radius=12,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+        )
+
+        balance_card = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text("Saldo do Mês", color="white70", size=13),
+                    ft.Text(f"R$ {saldo:.2f}", color="white", size=28, weight=ft.FontWeight.BOLD),
+                    ft.Divider(color="white24", height=12),
+                    ft.Row(
+                        [
+                            ft.Column([
+                                ft.Text("Receitas", color="white70", size=12),
+                                ft.Text(f"+ R$ {receitas:.2f}", color="#6EE7B7", size=15, weight=ft.FontWeight.BOLD),
+                            ]),
+                            ft.Column([
+                                ft.Text("Gastos", color="white70", size=12),
+                                ft.Text(f"- R$ {gastos:.2f}", color="#FCA5A5", size=15, weight=ft.FontWeight.BOLD),
+                            ], horizontal_alignment=ft.CrossAxisAlignment.END),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                ],
+                spacing=6,
+            ),
+            bgcolor="#1E3A8A",
+            border_radius=16,
+            padding=18,
+        )
+
+        action_buttons = ft.Row(
+            [
+                ft.Expanded(
+                    child: ft.FilledButton(
+                        "Novo Gasto",
+                        icon=ft.Icons.REMOVE_CIRCLE_OUTLINE,
+                        on_click=lambda e: open_form("Gasto"),
+                        style=ft.ButtonStyle(bgcolor="#EF4444", color="white", padding=14),
+                    )
+                ),
+                ft.Expanded(
+                    child: ft.FilledButton(
+                        "Nova Receita",
+                        icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                        on_click=lambda e: open_form("Receita"),
+                        style=ft.ButtonStyle(bgcolor="#10B981", color="white", padding=14),
+                    )
+                ),
+            ],
+            spacing=12,
+        )
 
         # Detecta duplicidades exatas: mesmo dia, mesmo tipo, mesma categoria e mesmo valor
         dup_counts = {}
@@ -483,7 +347,6 @@ def show_variation_popup(category: str, target_ym: str):
             sig = (t["date"], t["type"], t["category"], round(t["amount"], 2))
             dup_counts[sig] = dup_counts.get(sig, 0) + 1
 
-        # Aplica filtro de categoria caso o usuário tenha clicado nela em Relatórios
         f_cat = state["filter_category"]
         f_type = state["filter_type"]
         if f_cat:
@@ -493,6 +356,26 @@ def show_variation_popup(category: str, target_ym: str):
             ]
         else:
             displayed_transactions = month_transactions
+
+        def clear_filter(e):
+            state["filter_category"] = None
+            state["filter_type"] = None
+            render_view()
+
+        filter_banner = ft.Container(visible=False)
+        if f_cat:
+            filter_banner = ft.Container(
+                content=ft.Row(
+                    [
+                        ft.Text(f"Filtro: {f_cat}", size=13, weight=ft.FontWeight.BOLD, color="#1E3A8A"),
+                        ft.TextButton("Limpar", on_click=clear_filter),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                bgcolor="#DBEAFE",
+                border_radius=10,
+                padding=ft.Padding.symmetric(horizontal=12, vertical=4),
+            )
 
         tx_list = []
         for t in displayed_transactions:
@@ -519,27 +402,31 @@ def show_variation_popup(category: str, target_ym: str):
                         subtitle_text,
                         color="#DC2626" if is_duplicate else None,
                     ),
-                    trailing=ft.Row([
-                        ft.Text(
-                            f"R$ {t['amount']:.2f}",
-                            color="#B91C1C" if is_duplicate else ("#EF4444" if t["type"] == "Gasto" else "#10B981"),
-                            weight=ft.FontWeight.BOLD,
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.EDIT_OUTLINED,
-                            icon_size=18,
-                            icon_color="#1E3A8A",
-                            tooltip="Editar lançamento",
-                            on_click=lambda e, tx=t: open_form(tx["type"], tx),
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.DELETE_OUTLINE,
-                            icon_size=18,
-                            icon_color="#9CA3AF",
-                            tooltip="Excluir lançamento",
-                            on_click=lambda e, tid=t["id"]: handle_delete_tx(tid),
-                        ),
-                    ], tight=True, spacing=0),
+                    trailing=ft.Row(
+                        [
+                            ft.Text(
+                                f"R$ {t['amount']:.2f}",
+                                color="#B91C1C" if is_duplicate else ("#EF4444" if t["type"] == "Gasto" else "#10B981"),
+                                weight=ft.FontWeight.BOLD,
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.EDIT_OUTLINED,
+                                icon_size=18,
+                                icon_color="#1E3A8A",
+                                tooltip="Editar lançamento",
+                                on_click=lambda e, tx=t: open_form(tx["type"], tx),
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE,
+                                icon_size=18,
+                                icon_color="#9CA3AF",
+                                tooltip="Excluir lançamento",
+                                on_click=lambda e, tid=t["id"]: handle_delete_tx(tid),
+                            ),
+                        ],
+                        tight=True,
+                        spacing=0,
+                    ),
                 ),
                 bgcolor="#FEE2E2" if is_duplicate else None,
                 border=ft.Border.all(1, "#EF4444") if is_duplicate else None,
@@ -550,221 +437,352 @@ def show_variation_popup(category: str, target_ym: str):
         if not tx_list:
             tx_list.append(
                 ft.Container(
-                    content=ft.Text("Nenhum lançamento encontrado para este filtro/mês.", italic=True, color="#6B7280"),
+                    content=ft.Text("Nenhum lançamento encontrado neste período.", color="#6B7280"),
                     alignment=ft.Alignment.CENTER,
-                    padding=25,
+                    padding=24,
                 )
             )
 
-        header_controls = [
-            ft.Row([
-                ft.Text("Heliban", size=24, weight=ft.FontWeight.BOLD, color="#1E3A8A"),
-                ft.IconButton(icon=ft.Icons.CATEGORY, tooltip="Gerenciar categorias", on_click=open_cat_manager),
-            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-            build_month_selector(all_transactions, "Home"),
-            ft.Container(
-                content=ft.Column([
-                    ft.Text(f"Saldo do Mês • {month_label(selected_ym)}", color="white", size=13),
-                    ft.Text(f"R$ {saldo:.2f}", color="white", size=28, weight=ft.FontWeight.BOLD),
-                    ft.Row([
-                        ft.Column([ft.Text("Receitas (+)", color="#A7F3D0", size=12), ft.Text(f"R$ {receitas:.2f}", color="white", weight=ft.FontWeight.W_600)]),
-                        ft.Column([ft.Text("Gastos (-)", color="#FCA5A5", size=12), ft.Text(f"R$ {gastos:.2f}", color="white", weight=ft.FontWeight.W_600)]),
-                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                ]),
-                bgcolor="#1E3A8A", padding=20, border_radius=15,
+        history_card = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text("Lançamentos do Mês", size=15, weight=ft.FontWeight.BOLD, color="#1F2937"),
+                    filter_banner,
+                    ft.Column(tx_list, spacing=4),
+                ],
+                spacing=8,
             ),
-        ]
+            bgcolor="white",
+            border_radius=16,
+            padding=14,
+        )
 
-        if f_cat:
-            header_controls.append(
+        return ft.Column(
+            [month_selector, balance_card, action_buttons, history_card],
+            spacing=14,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+
+    # ── Tela 2: Relatórios ────────────────────────────────────────────────────
+    def build_reports_view():
+        ym = state["selected_ym"]
+        r_type = state["report_type"]
+        c_mode = state["chart_mode"]
+
+        all_transactions = get_transactions()
+        filtered = [t for t in all_transactions if t["date"][:7] == ym and t["type"] == r_type]
+
+        totals_by_cat = {}
+        for t in filtered:
+            totals_by_cat[t["category"]] = totals_by_cat.get(t["category"], 0.0) + t["amount"]
+
+        sorted_cats = sorted(totals_by_cat.items(), key=lambda x: x[1], reverse=True)
+        grand_total = sum(v for _, v in sorted_cats)
+
+        def set_report_type(val: str):
+            state["report_type"] = val
+            render_view()
+
+        def set_chart_mode(val: str):
+            state["chart_mode"] = val
+            render_view()
+
+        def change_month(delta: int):
+            state["selected_ym"] = shift_month(state["selected_ym"], delta)
+            render_view()
+
+        def go_to_category_history(cat_name: str):
+            state["filter_category"] = cat_name
+            state["filter_type"] = r_type
+            state["tab"] = 0
+            nav_bar.selected_index = 0
+            render_view()
+
+        month_selector = ft.Container(
+            content=ft.Row(
+                [
+                    ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, icon_color="#1E3A8A", on_click=lambda e: change_month(-1)),
+                    ft.Text(month_label(ym), size=16, weight=ft.FontWeight.BOLD, color="#1E3A8A"),
+                    ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, icon_color="#1E3A8A", on_click=lambda e: change_month(1)),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+            bgcolor="white",
+            border_radius=12,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=2),
+        )
+
+        type_buttons = ft.Row(
+            [
+                ft.Expanded(
+                    child: ft.FilledButton(
+                        "Gastos",
+                        on_click=lambda e: set_report_type("Gasto"),
+                        style=ft.ButtonStyle(
+                            bgcolor="#EF4444" if r_type == "Gasto" else "#E5E7EB",
+                            color="white" if r_type == "Gasto" else "#374151",
+                        ),
+                    )
+                ),
+                ft.Expanded(
+                    child: ft.FilledButton(
+                        "Receitas",
+                        on_click=lambda e: set_report_type("Receita"),
+                        style=ft.ButtonStyle(
+                            bgcolor="#10B981" if r_type == "Receita" else "#E5E7EB",
+                            color="white" if r_type == "Receita" else "#374151",
+                        ),
+                    )
+                ),
+            ],
+            spacing=10,
+        )
+
+        mode_buttons = ft.Row(
+            [
+                ft.Expanded(
+                    child: ft.OutlinedButton(
+                        "Gráfico Pizza",
+                        icon=ft.Icons.PIE_CHART,
+                        on_click=lambda e: set_chart_mode("pizza"),
+                        style=ft.ButtonStyle(
+                            bgcolor="#DBEAFE" if c_mode == "pizza" else "white",
+                        ),
+                    )
+                ),
+                ft.Expanded(
+                    child: ft.OutlinedButton(
+                        "Gráfico Barras",
+                        icon=ft.Icons.BAR_CHART,
+                        on_click=lambda e: set_chart_mode("barras"),
+                        style=ft.ButtonStyle(
+                            bgcolor="#DBEAFE" if c_mode == "barras" else "white",
+                        ),
+                    )
+                ),
+            ],
+            spacing=10,
+        )
+
+        chart_area = []
+        if not sorted_cats:
+            chart_area.append(
                 ft.Container(
-                    content=ft.Row([
-                        ft.Row([
-                            ft.Icon(ft.Icons.FILTER_ALT, size=16, color="#1E3A8A"),
-                            ft.Text(f"Filtrado por: {f_cat}", size=13, weight=ft.FontWeight.BOLD, color="#1E3A8A"),
-                        ], spacing=6),
-                        ft.TextButton("Mostrar tudo", icon=ft.Icons.CLOSE, on_click=clear_category_filter),
-                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                    bgcolor="#DBEAFE",
-                    padding=ft.Padding.symmetric(horizontal=12, vertical=4),
-                    border_radius=8,
+                    content=ft.Text("Sem dados para exibir neste mês.", color="#6B7280"),
+                    alignment=ft.Alignment.CENTER,
+                    padding=30,
                 )
             )
         else:
-            header_controls.append(
-                ft.Text(f"Histórico • {month_label(selected_ym)}", size=16, weight=ft.FontWeight.BOLD)
-            )
-
-        header_controls.append(
-            ft.Column(controls=tx_list, scroll=ft.ScrollMode.AUTO, expand=True, spacing=6)
-        )
-
-        return ft.Column(header_controls, expand=True)
-
-    def build_reports():
-        all_transactions = get_transactions()
-        selected_ym = state["selected_month"]
-        transactions = [t for t in all_transactions if t["date"][:7] == selected_ym]
-        colors = ["#3B82F6", "#EF4444", "#10B981", "#F59E0B", "#6366F1", "#EC4899", "#8B5CF6"]
-
-        def totals_by_category(tx_type):
-            cat_totals = {}
-            total = 0.0
-            for t in transactions:
-                if t["type"] == tx_type:
-                    cat_totals[t["category"]] = cat_totals.get(t["category"], 0) + t["amount"]
-                    total += t["amount"]
-            return cat_totals, total
-
-        gasto_totals, total_gastos = totals_by_category("Gasto")
-        receita_totals, total_receitas = totals_by_category("Receita")
-
-        def set_chart_style(style_name):
-            state["chart_style"] = style_name
-            navigate_to("Reports")
-
-        style_selector = ft.Row([
-            ft.TextButton("Gráfico Pizza", icon=ft.Icons.PIE_CHART, on_click=lambda e: set_chart_style("Pizza")),
-            ft.TextButton("Gráfico Barras", icon=ft.Icons.BAR_CHART, on_click=lambda e: set_chart_style("Barra")),
-        ], alignment=ft.MainAxisAlignment.CENTER)
-
-        def build_chart_view(cat_totals, total, tx_type, empty_msg):
-            if not cat_totals:
-                return ft.Container(
-                    content=ft.Text(empty_msg, italic=True, color="#6B7280"),
-                    alignment=ft.Alignment.CENTER, padding=30
+            if c_mode == "pizza" and HAS_CHARTS:
+                sections = []
+                for idx, (cat, val) in enumerate(sorted_cats):
+                    pct = (val / grand_total) * 100
+                    color = CATEGORY_COLORS[idx % len(CATEGORY_COLORS)]
+                    sections.append(
+                        ftc.PieChartSection(
+                            value=val,
+                            title=f"{pct:.0f}%",
+                            color=color,
+                            radius=65,
+                            title_style=ft.TextStyle(size=12, weight=ft.FontWeight.BOLD, color="white"),
+                        )
+                    )
+                chart_area.append(
+                    ft.Container(
+                        content=ftc.PieChart(
+                            sections=sections,
+                            sections_space=2,
+                            center_space_radius=35,
+                            height=210,
+                        ),
+                        alignment=ft.Alignment.CENTER,
+                    )
                 )
 
-            use_pie = state["chart_style"] == "Pizza" and PieChart is not None and PieChartSection is not None
+            for idx, (cat, val) in enumerate(sorted_cats):
+                pct = (val / grand_total) * 100
+                color = CATEGORY_COLORS[idx % len(CATEGORY_COLORS)]
 
-            if use_pie:
-                sections = []
-                legend_items = []
-                for i, (cat, val) in enumerate(cat_totals.items()):
-                    color = colors[i % len(colors)]
-                    pct = (val / total * 100) if total > 0 else 0
-                    sections.append(
-                        PieChartSection(
-                            value=val,
-                            color=color,
-                            radius=35,
-                            title=f"{pct:.0f}%",
-                            title_style=ft.TextStyle(size=11, color="white", weight=ft.FontWeight.BOLD),
-                        )
-                    )
-                    legend_items.append(
-                        ft.Container(
-                            content=ft.Row([
-                                ft.Container(width=12, height=12, bgcolor=color, border_radius=3),
-                                ft.Text(cat, size=13, weight=ft.FontWeight.W_500, expand=True),
-                                ft.Text(f"R$ {val:.2f} ({pct:.1f}%)", size=13, weight=ft.FontWeight.BOLD),
-                                ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16, color="#6B7280"),
-                            ], spacing=8),
-                            padding=ft.Padding.symmetric(vertical=6, horizontal=8),
-                            border_radius=8,
-                            ink=True,
-                            on_click=lambda e, c=cat, t=tx_type: open_category_details(c, t),
-                        )
-                    )
-                return ft.Column([
-                    ft.Container(
-                        content=PieChart(sections=sections, sections_space=2, center_space_radius=40, expand=True),
-                        height=200, alignment=ft.Alignment.CENTER
-                    ),
-                    ft.Text("Toque na categoria abaixo para ver os lançamentos:", size=11, color="#6B7280", italic=True),
-                    ft.Divider(),
-                    ft.Column(controls=legend_items, spacing=4)
-                ])
-
-            bar_items = []
-            for i, (cat, val) in enumerate(cat_totals.items()):
-                color = colors[i % len(colors)]
-                pct = (val / total) if total > 0 else 0
-                bar_items.append(
-                    ft.Container(
-                        content=ft.Column([
+                row_items = [
+                    ft.Row(
+                        [
                             ft.Row([
-                                ft.Row([
-                                    ft.Text(cat, size=13, weight=ft.FontWeight.W_500),
-                                    ft.Icon(ft.Icons.OPEN_IN_NEW, size=13, color="#6B7280"),
-                                ], spacing=4),
-                                ft.Text(f"R$ {val:.2f} ({pct*100:.1f}%)", size=12, color="#6B7280"),
-                            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                            ft.ProgressBar(value=pct, color=color, bgcolor="#E5E7EB", height=10),
-                        ], spacing=4),
-                        padding=ft.Padding.symmetric(vertical=6, horizontal=8),
+                                ft.Container(width=12, height=12, bgcolor=color, border_radius=6),
+                                ft.Text(cat, weight=ft.FontWeight.BOLD, size=14),
+                            ], spacing=8),
+                            ft.Text(f"R$ {val:.2f} ({pct:.1f}%)", size=13, color="#374151", weight=ft.FontWeight.W_500),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    )
+                ]
+
+                if c_mode == "barras" or not HAS_CHARTS:
+                    row_items.append(
+                        ft.ProgressBar(value=val / grand_total, color=color, bgcolor="#E5E7EB", height=8)
+                    )
+
+                chart_area.append(
+                    ft.Container(
+                        content=ft.Column(row_items, spacing=6),
+                        padding=ft.Padding.symmetric(vertical=8, horizontal=8),
                         border_radius=8,
                         ink=True,
-                        on_click=lambda e, c=cat, t=tx_type: open_category_details(c, t),
+                        on_click=lambda e, c=cat: go_to_category_history(c),
                     )
                 )
-            return ft.Column([
-                ft.Text("Toque na categoria para ver os lançamentos:", size=11, color="#6B7280", italic=True),
-                ft.Column(controls=bar_items, spacing=8)
-            ], spacing=6)
 
-        def build_section(label, cat_totals, total, tx_type, accent_color, empty_msg):
-            return ft.Column([
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text(f"{label} do Mês", size=12, color="#6B7280"),
-                        ft.Text(f"R$ {total:.2f}", size=22, weight=ft.FontWeight.BOLD, color=accent_color),
-                    ]),
-                    padding=12, bgcolor="#F3F4F6", border_radius=10
+        report_card = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(f"Total ({r_type}s)", size=14, color="#6B7280"),
+                            ft.Text(
+                                f"R$ {grand_total:.2f}",
+                                size=18,
+                                weight=ft.FontWeight.BOLD,
+                                color="#EF4444" if r_type == "Gasto" else "#10B981",
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    ),
+                    ft.Divider(),
+                    ft.Text("Toque em uma categoria para ver os lançamentos:", size=12, color="#6B7280"),
+                    ft.Column(chart_area, spacing=6),
+                ],
+                spacing=10,
+            ),
+            bgcolor="white",
+            border_radius=16,
+            padding=16,
+        )
+
+        return ft.Column(
+            [month_selector, type_buttons, mode_buttons, report_card],
+            spacing=12,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+
+    # ── Tela 3: Categorias ────────────────────────────────────────────────────
+    def build_categories_view():
+        cats = get_categories()
+        new_cat_field = ft.TextField(label="Nova categoria", expand=True)
+        cat_type_dropdown = ft.Dropdown(
+            value="Gasto",
+            width=120,
+            options=[ft.dropdown.Option("Gasto"), ft.dropdown.Option("Receita")],
+        )
+
+        def handle_add_cat(e):
+            name = (new_cat_field.value or "").strip()
+            ctype = cat_type_dropdown.value or "Gasto"
+            if not name:
+                return
+            if name not in cats[ctype]:
+                cats[ctype].append(name)
+                save_categories(cats)
+                render_view()
+                show_snack(f"Categoria '{name}' adicionada!")
+
+        def handle_remove_cat(ctype: str, name: str):
+            if name in cats[ctype] and len(cats[ctype]) > 1:
+                cats[ctype].remove(name)
+                save_categories(cats)
+                render_view()
+                show_snack(f"Categoria '{name}' removida.", "#6B7280")
+
+        def make_cat_section(title: str, ctype: str, color: str):
+            chips = [
+                ft.Chip(
+                    label=ft.Text(c),
+                    on_delete=lambda e, ct=ctype, cn=c: handle_remove_cat(ct, cn),
+                )
+                for c in cats[ctype]
+            ]
+            return ft.Container(
+                content=ft.Column(
+                    [
+                        ft.Text(title, size=15, weight=ft.FontWeight.BOLD, color=color),
+                        ft.Row(chips, wrap=True, spacing=8),
+                    ],
+                    spacing=10,
                 ),
-                ft.Container(height=10),
-                build_chart_view(cat_totals, total, tx_type, empty_msg),
-            ], spacing=0)
+                bgcolor="white",
+                border_radius=16,
+                padding=16,
+            )
 
-        return ft.Column([
-            ft.Text("Relatório Financeiro", size=20, weight=ft.FontWeight.BOLD),
-            build_month_selector(all_transactions, "Reports"),
-            ft.Container(height=6),
-            style_selector,
-            ft.Container(height=10),
-            ft.Text("Despesas", size=16, weight=ft.FontWeight.BOLD, color="#EF4444"),
-            build_section("Despesa", gasto_totals, total_gastos, "Gasto", "#EF4444", "Nenhum gasto registrado neste mês."),
-            ft.Container(height=24),
-            ft.Text("Receitas", size=16, weight=ft.FontWeight.BOLD, color="#10B981"),
-            build_section("Receita", receita_totals, total_receitas, "Receita", "#10B981", "Nenhuma receita registrada neste mês."),
-        ], scroll=ft.ScrollMode.AUTO, expand=True)
+        add_card = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text("Adicionar Categoria", size=15, weight=ft.FontWeight.BOLD),
+                    ft.Row([new_cat_field, cat_type_dropdown], spacing=8),
+                    ft.FilledButton(
+                        "Cadastrar",
+                        icon=ft.Icons.ADD,
+                        on_click=handle_add_cat,
+                        style=ft.ButtonStyle(bgcolor="#1E3A8A", color="white"),
+                    ),
+                ],
+                spacing=10,
+            ),
+            bgcolor="white",
+            border_radius=16,
+            padding=16,
+        )
 
-    def navigate_to(tab_name: str):
-        state["current_tab"] = tab_name
-        container.content = build_home() if tab_name == "Home" else build_reports()
+        return ft.Column(
+            [
+                add_card,
+                make_cat_section("Categorias de Gastos", "Gasto", "#EF4444"),
+                make_cat_section("Categorias de Receitas", "Receita", "#10B981"),
+            ],
+            spacing=14,
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
+
+    # ── Navegação Principal ───────────────────────────────────────────────────
+    body_container = ft.Container(padding=16, expand=True)
+
+    def render_view():
+        idx = state["tab"]
+        if idx == 0:
+            body_container.content = build_summary_view()
+        elif idx == 1:
+            body_container.content = build_reports_view()
+        else:
+            body_container.content = build_categories_view()
         page.update()
 
-    page.navigation_bar = ft.NavigationBar(
+    def on_nav_change(e):
+        state["tab"] = e.control.selected_index
+        render_view()
+
+    nav_bar = ft.NavigationBar(
+        selected_index=0,
+        on_change=on_nav_change,
+        bgcolor="white",
         destinations=[
-            ft.NavigationBarDestination(icon=ft.Icons.HOME, label="Resumo"),
-            ft.NavigationBarDestination(icon=ft.Icons.ANALYTICS, label="Relatórios"),
+            ft.NavigationBarDestination(icon=ft.Icons.HOME_OUTLINED, selected_icon=ft.Icons.HOME, label="Resumo"),
+            ft.NavigationBarDestination(icon=ft.Icons.PIE_CHART_OUTLINE, selected_icon=ft.Icons.PIE_CHART, label="Relatórios"),
+            ft.NavigationBarDestination(icon=ft.Icons.CATEGORY_OUTLINED, selected_icon=ft.Icons.CATEGORY, label="Categorias"),
         ],
-        on_change=lambda e: navigate_to("Home" if e.control.selected_index == 0 else "Reports"),
     )
 
-    page.floating_action_button = ft.FloatingActionButton(
-        icon=ft.Icons.ADD, bgcolor="#10B981", on_click=open_type_chooser
+    page.appbar = ft.AppBar(
+        title=ft.Text("Heliban", color="white", weight=ft.FontWeight.BOLD),
+        bgcolor="#1E3A8A",
+        center_title=True,
     )
-
-    container.content = build_home()
-    page.add(ft.SafeArea(container, expand=True))
+    page.navigation_bar = nav_bar
+    page.add(body_container)
+    render_view()
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8550))
-    is_cloud = "PORT" in os.environ
-
-    if hasattr(ft, "run"):
-        ft.run(
-            main,
-            view=ft.AppView.WEB_BROWSER if is_cloud else None,
-            host="0.0.0.0" if is_cloud else "127.0.0.1",
-            port=port,
-        )
-    else:
-        ft.app(
-            target=main,
-            view=ft.AppView.WEB_BROWSER if is_cloud else None,
-            host="0.0.0.0" if is_cloud else "127.0.0.1",
-            port=port,
-        )
+    ft.run(main, view=ft.AppView.WEB_BROWSER, host="0.0.0.0", port=port)
