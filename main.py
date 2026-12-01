@@ -613,7 +613,7 @@ def main(page: ft.Page):
                         ft.TextButton("Mostrar tudo", icon=ft.Icons.CLOSE, on_click=clear_category_filter),
                     ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                     bgcolor="#DBEAFE",
-                    padding=ft.padding.symmetric(horizontal=12, vertical=4),
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=4),
                     border_radius=8,
                 )
             )
@@ -687,7 +687,7 @@ def main(page: ft.Page):
                                 ft.Text(f"R$ {val:.2f} ({pct:.1f}%)", size=13, weight=ft.FontWeight.BOLD),
                                 ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16, color="#6B7280"),
                             ], spacing=8),
-                            padding=ft.padding.symmetric(vertical=6, horizontal=8),
+                            padding=ft.Padding.symmetric(vertical=6, horizontal=8),
                             border_radius=8,
                             ink=True,
                             on_click=lambda e, c=cat, t=tx_type: open_category_details(c, t),
@@ -719,7 +719,7 @@ def main(page: ft.Page):
                             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
                             ft.ProgressBar(value=pct, color=color, bgcolor="#E5E7EB", height=10),
                         ], spacing=4),
-                        padding=ft.padding.symmetric(vertical=6, horizontal=8),
+                        padding=ft.Padding.symmetric(vertical=6, horizontal=8),
                         border_radius=8,
                         ink=True,
                         on_click=lambda e, c=cat, t=tx_type: open_category_details(c, t),
