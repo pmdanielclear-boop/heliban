@@ -569,7 +569,7 @@ def main(page: ft.Page):
                     ], tight=True, spacing=0),
                 ),
                 bgcolor="#FEE2E2" if is_duplicate else None,
-                border=ft.border.all(1, "#EF4444") if is_duplicate else None,
+                border=ft.Border.all(1, "#EF4444") if is_duplicate else None,
                 border_radius=10 if is_duplicate else 0,
             )
             tx_list.append(tx_card)
