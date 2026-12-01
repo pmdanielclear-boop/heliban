@@ -504,10 +504,10 @@ def main(page: ft.Page):
         gastos = sum(t["amount"] for t in month_transactions if t["type"] == "Gasto")
         saldo = receitas - gastos
 
-        # Detecta duplicidades no mês (mesmo tipo, categoria e valor)
+        # Detecta duplicidades exatas: mesmo dia, mesmo tipo, mesma categoria e mesmo valor
         dup_counts = {}
         for t in month_transactions:
-            sig = (t["type"], t["category"], round(t["amount"], 2))
+            sig = (t["date"], t["type"], t["category"], round(t["amount"], 2))
             dup_counts[sig] = dup_counts.get(sig, 0) + 1
 
         # Aplica filtro de categoria caso o usuário tenha clicado nela em Relatórios
@@ -523,7 +523,7 @@ def main(page: ft.Page):
 
         tx_list = []
         for t in displayed_transactions:
-            sig = (t["type"], t["category"], round(t["amount"], 2))
+            sig = (t["date"], t["type"], t["category"], round(t["amount"], 2))
             is_duplicate = dup_counts.get(sig, 0) > 1
             date_br = format_date_br(t["date"])
 
