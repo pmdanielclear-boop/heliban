@@ -1,4 +1,5 @@
 import os
+import calendar
 import datetime
 import requests
 import flet as ft
@@ -15,9 +16,7 @@ except ImportError as import_err:
     PieChartSection = None
     print(f"[Heliban] AVISO: não foi possível importar flet_charts ({import_err}).")
 
-# ── Configuração do Firebase Realtime Database ──────────────────────────────
-# ATENÇÃO: Se este deploy for para o seu amigo, altere a URL abaixo para:
-# "https://heliban-app-2026-default-rtdb.firebaseio.com"
+# ── Configuração do Firebase Realtime Database (Mantendo seu histórico) ───────
 FIREBASE_URL = "https://heliban-default-rtdb.firebaseio.com"
 
 CATEGORIES_CACHE = {
@@ -31,7 +30,7 @@ MESES_PT = [
 ]
 
 def month_label(year_month: str) -> str:
-    """Converte 'YYYY-MM' em 'Mês de AAAA' (ex.: '2026-07' -> 'Julho de 2026')."""
+    """Converte 'YYYY-MM' em 'Mês de AAAA' (ex.: '2026-11' -> 'Novembro de 2026')."""
     year, month = year_month.split("-")
     return f"{MESES_PT[int(month) - 1]} de {year}"
 
@@ -41,6 +40,22 @@ def shift_month(year_month: str, delta: int) -> str:
     idx = (year * 12 + (month - 1)) + delta
     new_year, new_month = divmod(idx, 12)
     return f"{new_year:04d}-{new_month + 1:02d}"
+
+def format_date_br(date_str: str) -> str:
+    """Converte 'YYYY-MM-DD' em 'DD-MM-AAAA' para exibição mantendo compatibilidade com dados antigos."""
+    parts = date_str.split("-")
+    if len(parts) == 3 and len(parts[0]) == 4:
+        return f"{parts[2]}-{parts[1]}-{parts[0]}"
+    return date_str
+
+def parse_date_iso(date_str: str) -> datetime.date:
+    """Converte 'YYYY-MM-DD' (ou 'DD-MM-YYYY') em objeto datetime.date."""
+    parts = date_str.split("-")
+    if len(parts) == 3:
+        if len(parts[0]) == 4:
+            return datetime.date(int(parts[0]), int(parts[1]), int(parts[2]))
+        return datetime.date(int(parts[2]), int(parts[1]), int(parts[0]))
+    return datetime.date.today()
 
 # ── Funções de Comunicação com a Nuvem (Firebase) ───────────────────────────
 def get_transactions():
@@ -81,6 +96,19 @@ def add_transaction_db(tx_type, amount, category, date_str, desc):
         requests.post(f"{FIREBASE_URL}/transactions.json", json=payload, timeout=5)
     except Exception as e:
         print("Erro ao adicionar transação:", e)
+
+def update_transaction_db(tx_id, tx_type, amount, category, date_str, desc):
+    try:
+        payload = {
+            "type": tx_type,
+            "amount": amount,
+            "category": category,
+            "date": date_str,
+            "desc": desc,
+        }
+        requests.patch(f"{FIREBASE_URL}/transactions/{tx_id}.json", json=payload, timeout=5)
+    except Exception as e:
+        print("Erro ao atualizar transação:", e)
 
 def delete_transaction_db(tx_id):
     try:
@@ -130,10 +158,18 @@ def main(page: ft.Page):
     page.theme_mode = ft.ThemeMode.LIGHT
 
     today = datetime.date.today()
-    state = {"current_tab": "Home", "chart_style": "Pizza", "report_month": today.strftime("%Y-%m")}
+    current_ym = today.strftime("%Y-%m")
+    state = {
+        "current_tab": "Home",
+        "chart_style": "Pizza",
+        "selected_month": current_ym,
+        "filter_category": None,
+        "filter_type": None,
+    }
     selected_date = {"value": datetime.date.today()}
+    editing_tx_id = {"value": None}
 
-    date_label = ft.Text(datetime.date.today().strftime("%d/%m/%Y"), size=14)
+    date_label = ft.Text(datetime.date.today().strftime("%d-%m-%Y"), size=14)
 
     def on_date_change(e):
         if e.control.value:
@@ -141,7 +177,7 @@ def main(page: ft.Page):
             if isinstance(d, datetime.datetime):
                 d = d.date()
             selected_date["value"] = d
-            date_label.value = d.strftime("%d/%m/%Y")
+            date_label.value = d.strftime("%d-%m-%Y")
             page.update()
 
     date_picker = ft.DatePicker(
@@ -169,6 +205,60 @@ def main(page: ft.Page):
     def close_dialog(e=None):
         page.pop_dialog()
 
+    def show_variation_popup(category: str, target_ym: str):
+        """Compara o gasto total da categoria no mês com o mês anterior e exibe pop-up se houver variação."""
+        prev_ym = shift_month(target_ym, -1)
+        all_tx = get_transactions()
+
+        prev_total = sum(
+            t["amount"] for t in all_tx
+            if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == prev_ym
+        )
+        curr_total = sum(
+            t["amount"] for t in all_tx
+            if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == target_ym
+        )
+
+        if prev_total <= 0:
+            return
+
+        diff = curr_total - prev_total
+        pct = (diff / prev_total) * 100
+
+        if abs(pct) < 0.05:
+            return
+
+        aumentou = pct > 0
+        acao_txt = "aumentou" if aumentou else "diminuiu"
+        cor_alerta = "#EF4444" if aumentou else "#10B981"
+        icone_alerta = ft.Icons.TRENDING_UP if aumentou else ft.Icons.TRENDING_DOWN
+
+        main_dialog.title = ft.Row([
+            ft.Icon(icone_alerta, color=cor_alerta, size=24),
+            ft.Text("Alerta de Variação", size=17, weight=ft.FontWeight.BOLD, color=cor_alerta),
+        ], spacing=8)
+        main_dialog.content = ft.Column([
+            ft.Text(
+                f"A despesa com {category} {acao_txt} em {abs(pct):.1f}% em relação a {month_label(prev_ym)}.",
+                size=14,
+                weight=ft.FontWeight.W_500,
+            ),
+            ft.Container(
+                content=ft.Column([
+                    ft.Text(f"• {month_label(prev_ym)}: R$ {prev_total:.2f}", size=13, color="#4B5563"),
+                    ft.Text(f"• {month_label(target_ym)}: R$ {curr_total:.2f}", size=13, weight=ft.FontWeight.BOLD),
+                ], spacing=4),
+                bgcolor="#F3F4F6",
+                padding=10,
+                border_radius=8,
+            ),
+        ], tight=True, spacing=12, width=300)
+        main_dialog.actions = [
+            ft.FilledButton("OK", on_click=close_dialog, style=ft.ButtonStyle(bgcolor="#1E3A8A", color="white")),
+        ]
+        main_dialog.actions_alignment = ft.MainAxisAlignment.END
+        present_main_dialog()
+
     # Controles reusáveis do formulário
     category_dropdown = ft.Dropdown(label="Categoria", expand=True)
     amount_input = ft.TextField(label="Valor (R$)", keyboard_type=ft.KeyboardType.NUMBER, expand=True)
@@ -187,27 +277,62 @@ def main(page: ft.Page):
         cat_val = category_dropdown.value
         date_val = selected_date["value"].strftime("%Y-%m-%d")
         desc_val = desc_input.value.strip() or cat_val
+        tx_id = editing_tx_id["value"]
 
         page.pop_dialog()
 
-        add_transaction_db(tx_type, val, cat_val, date_val, desc_val)
+        if tx_id:
+            update_transaction_db(tx_id, tx_type, val, cat_val, date_val, desc_val)
+        else:
+            add_transaction_db(tx_type, val, cat_val, date_val, desc_val)
+
+        editing_tx_id["value"] = None
+        state["selected_month"] = date_val[:7]
         navigate_to("Home")
 
-    def open_form(tx_type: str):
+        if tx_type == "Gasto":
+            show_variation_popup(cat_val, date_val[:7])
+
+    def open_form(tx_type: str, tx_to_edit: dict = None):
         current_tx_type["value"] = tx_type
         is_receita = (tx_type == "Receita")
 
         cats = get_categories(tx_type)
-        category_dropdown.options = [ft.dropdown.Option(c) for c in cats]
-        category_dropdown.value = cats[0] if cats else None
+        if tx_to_edit and tx_to_edit["category"] not in cats:
+            cats = [tx_to_edit["category"]] + cats
 
-        selected_date["value"] = datetime.date.today()
-        date_label.value = datetime.date.today().strftime("%d/%m/%Y")
-        amount_input.value = ""
-        desc_input.value = ""
+        category_dropdown.options = [ft.dropdown.Option(c) for c in cats]
+
+        if tx_to_edit:
+            editing_tx_id["value"] = tx_to_edit["id"]
+            category_dropdown.value = tx_to_edit["category"]
+            d_obj = parse_date_iso(tx_to_edit["date"])
+            selected_date["value"] = d_obj
+            date_label.value = d_obj.strftime("%d-%m-%Y")
+            amount_input.value = f"{tx_to_edit['amount']:.2f}".replace(".", ",")
+            desc_input.value = tx_to_edit["desc"]
+            titulo_form = f"Editar {'Receita' if is_receita else 'Despesa'}"
+        else:
+            editing_tx_id["value"] = None
+            category_dropdown.value = cats[0] if cats else None
+
+            # Se estiver visualizando um mês anterior, sugere uma data dentro daquele mês
+            sel_ym = state["selected_month"]
+            if sel_ym == today.strftime("%Y-%m"):
+                default_d = today
+            else:
+                y, m = map(int, sel_ym.split("-"))
+                max_day = calendar.monthrange(y, m)[1]
+                default_d = datetime.date(y, m, min(today.day, max_day))
+
+            selected_date["value"] = default_d
+            date_label.value = default_d.strftime("%d-%m-%Y")
+            amount_input.value = ""
+            desc_input.value = ""
+            titulo_form = f"Nova {'Receita' if is_receita else 'Despesa'}"
 
         main_dialog.title = ft.Text(
-            f"Nova {'Receita' if is_receita else 'Despesa'}",
+            titulo_form,
             size=18,
             weight=ft.FontWeight.BOLD,
             color="#10B981" if is_receita else "#EF4444"
@@ -319,6 +444,38 @@ def main(page: ft.Page):
         present_main_dialog()
         refresh_cat_list()
 
+    # ── Seletor de Mês Compartilhado (Resumo e Relatórios) ────────────────────
+    def build_month_selector(all_transactions, target_tab: str):
+        selected_ym = state["selected_month"]
+        available_months = sorted(
+            {t["date"][:7] for t in all_transactions if len(t["date"]) >= 7}
+            | {today.strftime("%Y-%m"), selected_ym},
+            reverse=True,
+        )
+
+        def change_month(delta):
+            state["selected_month"] = shift_month(state["selected_month"], delta)
+            state["filter_category"] = None
+            state["filter_type"] = None
+            navigate_to(target_tab)
+
+        def set_month(year_month):
+            state["selected_month"] = year_month
+            state["filter_category"] = None
+            state["filter_type"] = None
+            navigate_to(target_tab)
+
+        return ft.Row([
+            ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="Mês anterior", on_click=lambda e: change_month(-1)),
+            ft.Dropdown(
+                value=selected_ym,
+                options=[ft.dropdown.Option(key=ym, text=month_label(ym)) for ym in available_months],
+                on_select=lambda e: set_month(e.control.value),
+                expand=True,
+            ),
+            ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="Próximo mês", on_click=lambda e: change_month(1)),
+        ], alignment=ft.MainAxisAlignment.CENTER)
+
     # ── Telas ─────────────────────────────────────────────────────────────────
     container = ft.Container(expand=True, padding=15)
 
@@ -326,42 +483,115 @@ def main(page: ft.Page):
         delete_transaction_db(tx_id)
         navigate_to(state["current_tab"])
 
+    def clear_category_filter(e=None):
+        state["filter_category"] = None
+        state["filter_type"] = None
+        navigate_to("Home")
+
+    def open_category_details(cat_name: str, tx_type: str):
+        state["filter_category"] = cat_name
+        state["filter_type"] = tx_type
+        if page.navigation_bar:
+            page.navigation_bar.selected_index = 0
+        navigate_to("Home")
+
     def build_home():
-        current_month = today.strftime("%Y-%m")
-        transactions = [t for t in get_transactions() if t["date"][:7] == current_month]
-        receitas = sum(t["amount"] for t in transactions if t["type"] == "Receita")
-        gastos = sum(t["amount"] for t in transactions if t["type"] == "Gasto")
+        all_transactions = get_transactions()
+        selected_ym = state["selected_month"]
+        month_transactions = [t for t in all_transactions if t["date"][:7] == selected_ym]
+
+        receitas = sum(t["amount"] for t in month_transactions if t["type"] == "Receita")
+        gastos = sum(t["amount"] for t in month_transactions if t["type"] == "Gasto")
         saldo = receitas - gastos
 
-        tx_list = [
-            ft.ListTile(
-                leading=ft.Icon(
-                    ft.Icons.ARROW_DOWNWARD if t["type"] == "Gasto" else ft.Icons.ARROW_UPWARD,
-                    color="#EF4444" if t["type"] == "Gasto" else "#10B981",
-                ),
-                title=ft.Text(t["desc"], weight=ft.FontWeight.BOLD),
-                subtitle=ft.Text(f"{t['category']} • {t['date']}"),
-                trailing=ft.Row([
-                    ft.Text(f"R$ {t['amount']:.2f}", color="#EF4444" if t["type"] == "Gasto" else "#10B981", weight=ft.FontWeight.BOLD),
-                    ft.IconButton(
-                        icon=ft.Icons.DELETE_OUTLINE,
-                        icon_size=18,
-                        icon_color="#9CA3AF",
-                        on_click=lambda e, tid=t["id"]: handle_delete_tx(tid),
-                    )
-                ], tight=True),
-            )
-            for t in transactions
-        ]
+        # Detecta duplicidades no mês (mesmo tipo, categoria e valor)
+        dup_counts = {}
+        for t in month_transactions:
+            sig = (t["type"], t["category"], round(t["amount"], 2))
+            dup_counts[sig] = dup_counts.get(sig, 0) + 1
 
-        return ft.Column([
+        # Aplica filtro de categoria caso o usuário tenha clicado nela em Relatórios
+        f_cat = state["filter_category"]
+        f_type = state["filter_type"]
+        if f_cat:
+            displayed_transactions = [
+                t for t in month_transactions
+                if t["category"] == f_cat and (f_type is None or t["type"] == f_type)
+            ]
+        else:
+            displayed_transactions = month_transactions
+
+        tx_list = []
+        for t in displayed_transactions:
+            sig = (t["type"], t["category"], round(t["amount"], 2))
+            is_duplicate = dup_counts.get(sig, 0) > 1
+            date_br = format_date_br(t["date"])
+
+            subtitle_text = f"{t['category']} • {date_br}"
+            if is_duplicate:
+                subtitle_text += " • Possível duplicidade"
+
+            tx_card = ft.Container(
+                content=ft.ListTile(
+                    leading=ft.Icon(
+                        ft.Icons.ARROW_DOWNWARD if t["type"] == "Gasto" else ft.Icons.ARROW_UPWARD,
+                        color="#EF4444" if t["type"] == "Gasto" else "#10B981",
+                    ),
+                    title=ft.Text(
+                        t["desc"],
+                        weight=ft.FontWeight.BOLD,
+                        color="#B91C1C" if is_duplicate else None,
+                    ),
+                    subtitle=ft.Text(
+                        subtitle_text,
+                        color="#DC2626" if is_duplicate else None,
+                    ),
+                    trailing=ft.Row([
+                        ft.Text(
+                            f"R$ {t['amount']:.2f}",
+                            color="#B91C1C" if is_duplicate else ("#EF4444" if t["type"] == "Gasto" else "#10B981"),
+                            weight=ft.FontWeight.BOLD,
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.EDIT_OUTLINED,
+                            icon_size=18,
+                            icon_color="#1E3A8A",
+                            tooltip="Editar lançamento",
+                            on_click=lambda e, tx=t: open_form(tx["type"], tx),
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.DELETE_OUTLINE,
+                            icon_size=18,
+                            icon_color="#9CA3AF",
+                            tooltip="Excluir lançamento",
+                            on_click=lambda e, tid=t["id"]: handle_delete_tx(tid),
+                        ),
+                    ], tight=True, spacing=0),
+                ),
+                bgcolor="#FEE2E2" if is_duplicate else None,
+                border=ft.border.all(1, "#EF4444") if is_duplicate else None,
+                border_radius=10 if is_duplicate else 0,
+            )
+            tx_list.append(tx_card)
+
+        if not tx_list:
+            tx_list.append(
+                ft.Container(
+                    content=ft.Text("Nenhum lançamento encontrado para este filtro/mês.", italic=True, color="#6B7280"),
+                    alignment=ft.Alignment.CENTER,
+                    padding=25,
+                )
+            )
+
+        header_controls = [
             ft.Row([
                 ft.Text("Heliban", size=24, weight=ft.FontWeight.BOLD, color="#1E3A8A"),
-                ft.IconButton(icon=ft.Icons.CATEGORY, on_click=open_cat_manager),
+                ft.IconButton(icon=ft.Icons.CATEGORY, tooltip="Gerenciar categorias", on_click=open_cat_manager),
             ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            build_month_selector(all_transactions, "Home"),
             ft.Container(
                 content=ft.Column([
-                    ft.Text(f"Saldo do Mês • {month_label(current_month)}", color="white", size=13),
+                    ft.Text(f"Saldo do Mês • {month_label(selected_ym)}", color="white", size=13),
                     ft.Text(f"R$ {saldo:.2f}", color="white", size=28, weight=ft.FontWeight.BOLD),
                     ft.Row([
                         ft.Column([ft.Text("Receitas (+)", color="#A7F3D0", size=12), ft.Text(f"R$ {receitas:.2f}", color="white", weight=ft.FontWeight.W_600)]),
@@ -370,14 +600,38 @@ def main(page: ft.Page):
                 ]),
                 bgcolor="#1E3A8A", padding=20, border_radius=15,
             ),
-            ft.Text(f"Histórico • {month_label(current_month)}", size=16, weight=ft.FontWeight.BOLD),
-            ft.Column(controls=tx_list, scroll=ft.ScrollMode.AUTO, expand=True, spacing=5),
-        ], expand=True)
+        ]
+
+        if f_cat:
+            header_controls.append(
+                ft.Container(
+                    content=ft.Row([
+                        ft.Row([
+                            ft.Icon(ft.Icons.FILTER_ALT, size=16, color="#1E3A8A"),
+                            ft.Text(f"Filtrado por: {f_cat}", size=13, weight=ft.FontWeight.BOLD, color="#1E3A8A"),
+                        ], spacing=6),
+                        ft.TextButton("Mostrar tudo", icon=ft.Icons.CLOSE, on_click=clear_category_filter),
+                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                    bgcolor="#DBEAFE",
+                    padding=ft.padding.symmetric(horizontal=12, vertical=4),
+                    border_radius=8,
+                )
+            )
+        else:
+            header_controls.append(
+                ft.Text(f"Histórico • {month_label(selected_ym)}", size=16, weight=ft.FontWeight.BOLD)
+            )
+
+        header_controls.append(
+            ft.Column(controls=tx_list, scroll=ft.ScrollMode.AUTO, expand=True, spacing=6)
+        )
+
+        return ft.Column(header_controls, expand=True)
 
     def build_reports():
         all_transactions = get_transactions()
-        selected_month = state["report_month"]
-        transactions = [t for t in all_transactions if t["date"][:7] == selected_month]
+        selected_ym = state["selected_month"]
+        transactions = [t for t in all_transactions if t["date"][:7] == selected_ym]
         colors = ["#3B82F6", "#EF4444", "#10B981", "#F59E0B", "#6366F1", "#EC4899", "#8B5CF6"]
 
         def totals_by_category(tx_type):
@@ -396,37 +650,12 @@ def main(page: ft.Page):
             state["chart_style"] = style_name
             navigate_to("Reports")
 
-        def change_month(delta):
-            state["report_month"] = shift_month(state["report_month"], delta)
-            navigate_to("Reports")
-
-        def set_month(year_month):
-            state["report_month"] = year_month
-            navigate_to("Reports")
-
-        available_months = sorted(
-            {t["date"][:7] for t in all_transactions if len(t["date"]) >= 7}
-            | {today.strftime("%Y-%m"), selected_month},
-            reverse=True,
-        )
-
-        month_selector = ft.Row([
-            ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="Mês anterior", on_click=lambda e: change_month(-1)),
-            ft.Dropdown(
-                value=selected_month,
-                options=[ft.dropdown.Option(key=ym, text=month_label(ym)) for ym in available_months],
-                on_select=lambda e: set_month(e.control.value),
-                expand=True,
-            ),
-            ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="Próximo mês", on_click=lambda e: change_month(1)),
-        ], alignment=ft.MainAxisAlignment.CENTER)
-
         style_selector = ft.Row([
             ft.TextButton("Gráfico Pizza", icon=ft.Icons.PIE_CHART, on_click=lambda e: set_chart_style("Pizza")),
             ft.TextButton("Gráfico Barras", icon=ft.Icons.BAR_CHART, on_click=lambda e: set_chart_style("Barra")),
         ], alignment=ft.MainAxisAlignment.CENTER)
 
-        def build_chart_view(cat_totals, total, empty_msg):
+        def build_chart_view(cat_totals, total, tx_type, empty_msg):
             if not cat_totals:
                 return ft.Container(
                     content=ft.Text(empty_msg, italic=True, color="#6B7280"),
@@ -442,22 +671,36 @@ def main(page: ft.Page):
                     color = colors[i % len(colors)]
                     pct = (val / total * 100) if total > 0 else 0
                     sections.append(
-                        PieChartSection(value=val, color=color, radius=35, title=f"{pct:.0f}%", title_style=ft.TextStyle(size=11, color="white", weight=ft.FontWeight.BOLD))
+                        PieChartSection(
+                            value=val,
+                            color=color,
+                            radius=35,
+                            title=f"{pct:.0f}%",
+                            title_style=ft.TextStyle(size=11, color="white", weight=ft.FontWeight.BOLD),
+                        )
                     )
                     legend_items.append(
-                        ft.Row([
-                            ft.Container(width=12, height=12, bgcolor=color, border_radius=3),
-                            ft.Text(cat, size=13, weight=ft.FontWeight.W_500, expand=True),
-                            ft.Text(f"R$ {val:.2f} ({pct:.1f}%)", size=13, weight=ft.FontWeight.BOLD),
-                        ], spacing=8)
+                        ft.Container(
+                            content=ft.Row([
+                                ft.Container(width=12, height=12, bgcolor=color, border_radius=3),
+                                ft.Text(cat, size=13, weight=ft.FontWeight.W_500, expand=True),
+                                ft.Text(f"R$ {val:.2f} ({pct:.1f}%)", size=13, weight=ft.FontWeight.BOLD),
+                                ft.Icon(ft.Icons.CHEVRON_RIGHT, size=16, color="#6B7280"),
+                            ], spacing=8),
+                            padding=ft.padding.symmetric(vertical=6, horizontal=8),
+                            border_radius=8,
+                            ink=True,
+                            on_click=lambda e, c=cat, t=tx_type: open_category_details(c, t),
+                        )
                     )
                 return ft.Column([
                     ft.Container(
                         content=PieChart(sections=sections, sections_space=2, center_space_radius=40, expand=True),
                         height=200, alignment=ft.Alignment.CENTER
                     ),
+                    ft.Text("Toque na categoria abaixo para ver os lançamentos:", size=11, color="#6B7280", italic=True),
                     ft.Divider(),
-                    ft.Column(controls=legend_items, spacing=8)
+                    ft.Column(controls=legend_items, spacing=4)
                 ])
 
             bar_items = []
@@ -465,17 +708,29 @@ def main(page: ft.Page):
                 color = colors[i % len(colors)]
                 pct = (val / total) if total > 0 else 0
                 bar_items.append(
-                    ft.Column([
-                        ft.Row([
-                            ft.Text(cat, size=13, weight=ft.FontWeight.W_500),
-                            ft.Text(f"R$ {val:.2f} ({pct*100:.1f}%)", size=12, color="#6B7280"),
-                        ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
-                        ft.ProgressBar(value=pct, color=color, bgcolor="#E5E7EB", height=10),
-                    ], spacing=4)
+                    ft.Container(
+                        content=ft.Column([
+                            ft.Row([
+                                ft.Row([
+                                    ft.Text(cat, size=13, weight=ft.FontWeight.W_500),
+                                    ft.Icon(ft.Icons.OPEN_IN_NEW, size=13, color="#6B7280"),
+                                ], spacing=4),
+                                ft.Text(f"R$ {val:.2f} ({pct*100:.1f}%)", size=12, color="#6B7280"),
+                            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+                            ft.ProgressBar(value=pct, color=color, bgcolor="#E5E7EB", height=10),
+                        ], spacing=4),
+                        padding=ft.padding.symmetric(vertical=6, horizontal=8),
+                        border_radius=8,
+                        ink=True,
+                        on_click=lambda e, c=cat, t=tx_type: open_category_details(c, t),
+                    )
                 )
-            return ft.Column(controls=bar_items, spacing=14)
+            return ft.Column([
+                ft.Text("Toque na categoria para ver os lançamentos:", size=11, color="#6B7280", italic=True),
+                ft.Column(controls=bar_items, spacing=8)
+            ], spacing=6)
 
-        def build_section(label, cat_totals, total, accent_color, empty_msg):
+        def build_section(label, cat_totals, total, tx_type, accent_color, empty_msg):
             return ft.Column([
                 ft.Container(
                     content=ft.Column([
@@ -485,20 +740,20 @@ def main(page: ft.Page):
                     padding=12, bgcolor="#F3F4F6", border_radius=10
                 ),
                 ft.Container(height=10),
-                build_chart_view(cat_totals, total, empty_msg),
+                build_chart_view(cat_totals, total, tx_type, empty_msg),
             ], spacing=0)
 
         return ft.Column([
             ft.Text("Relatório Financeiro", size=20, weight=ft.FontWeight.BOLD),
-            month_selector,
+            build_month_selector(all_transactions, "Reports"),
             ft.Container(height=6),
             style_selector,
             ft.Container(height=10),
             ft.Text("Despesas", size=16, weight=ft.FontWeight.BOLD, color="#EF4444"),
-            build_section("Despesa", gasto_totals, total_gastos, "#EF4444", "Nenhum gasto registrado neste mês."),
+            build_section("Despesa", gasto_totals, total_gastos, "Gasto", "#EF4444", "Nenhum gasto registrado neste mês."),
             ft.Container(height=24),
             ft.Text("Receitas", size=16, weight=ft.FontWeight.BOLD, color="#10B981"),
-            build_section("Receita", receita_totals, total_receitas, "#10B981", "Nenhuma receita registrada neste mês."),
+            build_section("Receita", receita_totals, total_receitas, "Receita", "#10B981", "Nenhuma receita registrada neste mês."),
         ], scroll=ft.ScrollMode.AUTO, expand=True)
 
     def navigate_to(tab_name: str):
@@ -523,7 +778,6 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    # Configura porta e host dinamicamente para funcionar no Render / Railway e localmente
     port = int(os.environ.get("PORT", 8550))
     is_cloud = "PORT" in os.environ
 
