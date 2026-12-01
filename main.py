@@ -206,6 +206,7 @@ def present_main_dialog():
 def close_dialog(e=None):
     if main_dialog.open:
         page.pop_dialog()
+    page.update()
 
 def close_variation_dialog(e=None):
     if variation_dialog.open:
