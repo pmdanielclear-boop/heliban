@@ -193,105 +193,77 @@ def main(page: ft.Page):
         expand=True,
     )
 
-    # ── Diálogo Único Unificado ──────────────────────────────────────────────
-    main_dialog = ft.AlertDialog(modal=True, content=ft.Container())
+    # ── Diálogos (Formulário e Alerta de Variação separados) ─────────────────
+main_dialog = ft.AlertDialog(modal=True, content=ft.Container())
+variation_dialog = ft.AlertDialog(modal=True, content=ft.Container())
 
-    def present_main_dialog():
-        if main_dialog.open:
-            main_dialog.update()
-        else:
-            page.show_dialog(main_dialog)
+def present_main_dialog():
+    if main_dialog.open:
+        main_dialog.update()
+    else:
+        page.show_dialog(main_dialog)
 
-    def close_dialog(e=None):
+def close_dialog(e=None):
+    if main_dialog.open:
         page.pop_dialog()
 
-    def show_variation_popup(category: str, target_ym: str):
-        """Compara o gasto total da categoria no mês com o mês anterior e exibe pop-up se houver variação."""
-        prev_ym = shift_month(target_ym, -1)
-        all_tx = get_transactions()
-
-        prev_total = sum(
-            t["amount"] for t in all_tx
-            if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == prev_ym
-        )
-        curr_total = sum(
-            t["amount"] for t in all_tx
-            if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == target_ym
-        )
-
-        if prev_total <= 0:
-            return
-
-        diff = curr_total - prev_total
-        pct = (diff / prev_total) * 100
-
-        if abs(pct) < 0.05:
-            return
-
-        aumentou = pct > 0
-        acao_txt = "aumentou" if aumentou else "diminuiu"
-        cor_alerta = "#EF4444" if aumentou else "#10B981"
-        icone_alerta = ft.Icons.TRENDING_UP if aumentou else ft.Icons.TRENDING_DOWN
-
-        main_dialog.title = ft.Row([
-            ft.Icon(icone_alerta, color=cor_alerta, size=24),
-            ft.Text("Alerta de Variação", size=17, weight=ft.FontWeight.BOLD, color=cor_alerta),
-        ], spacing=8)
-        main_dialog.content = ft.Column([
-            ft.Text(
-                f"A despesa com {category} {acao_txt} em {abs(pct):.1f}% em relação a {month_label(prev_ym)}.",
-                size=14,
-                weight=ft.FontWeight.W_500,
-            ),
-            ft.Container(
-                content=ft.Column([
-                    ft.Text(f"• {month_label(prev_ym)}: R$ {prev_total:.2f}", size=13, color="#4B5563"),
-                    ft.Text(f"• {month_label(target_ym)}: R$ {curr_total:.2f}", size=13, weight=ft.FontWeight.BOLD),
-                ], spacing=4),
-                bgcolor="#F3F4F6",
-                padding=10,
-                border_radius=8,
-            ),
-        ], tight=True, spacing=12, width=300)
-        main_dialog.actions = [
-            ft.FilledButton("OK", on_click=close_dialog, style=ft.ButtonStyle(bgcolor="#1E3A8A", color="white")),
-        ]
-        main_dialog.actions_alignment = ft.MainAxisAlignment.END
-        present_main_dialog()
-
-    # Controles reusáveis do formulário
-    category_dropdown = ft.Dropdown(label="Categoria", expand=True)
-    amount_input = ft.TextField(label="Valor (R$)", keyboard_type=ft.KeyboardType.NUMBER, expand=True)
-    desc_input = ft.TextField(label="Descrição / Detalhes", expand=True)
-    current_tx_type = {"value": "Gasto"}
-
-    def save_transaction(e):
-        if not amount_input.value or not category_dropdown.value:
-            return
-        try:
-            val = float(amount_input.value.replace(",", "."))
-        except ValueError:
-            return
-
-        tx_type = current_tx_type["value"]
-        cat_val = category_dropdown.value
-        date_val = selected_date["value"].strftime("%Y-%m-%d")
-        desc_val = desc_input.value.strip() or cat_val
-        tx_id = editing_tx_id["value"]
-
+def close_variation_dialog(e=None):
+    if variation_dialog.open:
         page.pop_dialog()
 
-        if tx_id:
-            update_transaction_db(tx_id, tx_type, val, cat_val, date_val, desc_val)
-        else:
-            add_transaction_db(tx_type, val, cat_val, date_val, desc_val)
+def show_variation_popup(category: str, target_ym: str):
+    """Compara o gasto total da categoria no mês com o mês anterior e exibe pop-up se houver variação."""
+    prev_ym = shift_month(target_ym, -1)
+    all_tx = get_transactions()
 
-        editing_tx_id["value"] = None
-        state["selected_month"] = date_val[:7]
-        navigate_to("Home")
+    prev_total = sum(
+        t["amount"] for t in all_tx
+        if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == prev_ym
+    )
+    curr_total = sum(
+        t["amount"] for t in all_tx
+        if t["type"] == "Gasto" and t["category"] == category and t["date"][:7] == target_ym
+    )
 
-        if tx_type == "Gasto":
-            show_variation_popup(cat_val, date_val[:7])
+    if prev_total <= 0:
+        return
+
+    diff = curr_total - prev_total
+    pct = (diff / prev_total) * 100
+
+    if abs(pct) < 0.05:
+        return
+
+    aumentou = pct > 0
+    acao_txt = "aumentou" if aumentou else "diminuiu"
+    cor_alerta = "#EF4444" if aumentou else "#10B981"
+    icone_alerta = ft.Icons.TRENDING_UP if aumentou else ft.Icons.TRENDING_DOWN
+
+    variation_dialog.title = ft.Row([
+        ft.Icon(icone_alerta, color=cor_alerta, size=24),
+        ft.Text("Alerta de Variação", size=17, weight=ft.FontWeight.BOLD, color=cor_alerta),
+    ], spacing=8)
+    variation_dialog.content = ft.Column([
+        ft.Text(
+            f"A despesa com {category} {acao_txt} em {abs(pct):.1f}% em relação a {month_label(prev_ym)}.",
+            size=14,
+            weight=ft.FontWeight.W_500,
+        ),
+        ft.Container(
+            content=ft.Column([
+                ft.Text(f"• {month_label(prev_ym)}: R$ {prev_total:.2f}", size=13, color="#4B5563"),
+                ft.Text(f"• {month_label(target_ym)}: R$ {curr_total:.2f}", size=13, weight=ft.FontWeight.BOLD),
+            ], spacing=4),
+            bgcolor="#F3F4F6",
+            padding=10,
+            border_radius=8,
+        ),
+    ], tight=True, spacing=12, width=300)
+    variation_dialog.actions = [
+        ft.FilledButton("OK", on_click=close_variation_dialog, style=ft.ButtonStyle(bgcolor="#1E3A8A", color="white")),
+    ]
+    variation_dialog.actions_alignment = ft.MainAxisAlignment.END
+    page.show_dialog(variation_dialog)
 
     def open_form(tx_type: str, tx_to_edit: dict = None):
         current_tx_type["value"] = tx_type
