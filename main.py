@@ -315,21 +315,19 @@ def main(page: ft.Page):
 
         action_buttons = ft.Row(
             [
-                ft.Expanded(
-                    child=ft.FilledButton(
-                        "Novo Gasto",
-                        icon=ft.Icons.REMOVE_CIRCLE_OUTLINE,
-                        on_click=lambda e: open_form("Gasto"),
-                        style=ft.ButtonStyle(bgcolor="#EF4444", color="white", padding=14),
-                    )
+                ft.FilledButton(
+                    "Novo Gasto",
+                    icon=ft.Icons.REMOVE_CIRCLE_OUTLINE,
+                    expand=True,
+                    on_click=lambda e: open_form("Gasto"),
+                    style=ft.ButtonStyle(bgcolor="#EF4444", color="white", padding=14),
                 ),
-                ft.Expanded(
-                    child=ft.FilledButton(
-                        "Nova Receita",
-                        icon=ft.Icons.ADD_CIRCLE_OUTLINE,
-                        on_click=lambda e: open_form("Receita"),
-                        style=ft.ButtonStyle(bgcolor="#10B981", color="white", padding=14),
-                    )
+                ft.FilledButton(
+                    "Nova Receita",
+                    icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                    expand=True,
+                    on_click=lambda e: open_form("Receita"),
+                    style=ft.ButtonStyle(bgcolor="#10B981", color="white", padding=14),
                 ),
             ],
             spacing=12,
@@ -507,25 +505,23 @@ def main(page: ft.Page):
 
         type_buttons = ft.Row(
             [
-                ft.Expanded(
-                    child=ft.FilledButton(
-                        "Gastos",
-                        on_click=lambda e: set_report_type("Gasto"),
-                        style=ft.ButtonStyle(
-                            bgcolor="#EF4444" if r_type == "Gasto" else "#E5E7EB",
-                            color="white" if r_type == "Gasto" else "#374151",
-                        ),
-                    )
+                ft.FilledButton(
+                    "Gastos",
+                    expand=True,
+                    on_click=lambda e: set_report_type("Gasto"),
+                    style=ft.ButtonStyle(
+                        bgcolor="#EF4444" if r_type == "Gasto" else "#E5E7EB",
+                        color="white" if r_type == "Gasto" else "#374151",
+                    ),
                 ),
-                ft.Expanded(
-                    child=ft.FilledButton(
-                        "Receitas",
-                        on_click=lambda e: set_report_type("Receita"),
-                        style=ft.ButtonStyle(
-                            bgcolor="#10B981" if r_type == "Receita" else "#E5E7EB",
-                            color="white" if r_type == "Receita" else "#374151",
-                        ),
-                    )
+                ft.FilledButton(
+                    "Receitas",
+                    expand=True,
+                    on_click=lambda e: set_report_type("Receita"),
+                    style=ft.ButtonStyle(
+                        bgcolor="#10B981" if r_type == "Receita" else "#E5E7EB",
+                        color="white" if r_type == "Receita" else "#374151",
+                    ),
                 ),
             ],
             spacing=10,
@@ -533,25 +529,23 @@ def main(page: ft.Page):
 
         mode_buttons = ft.Row(
             [
-                ft.Expanded(
-                    child=ft.OutlinedButton(
-                        "Gráfico Pizza",
-                        icon=ft.Icons.PIE_CHART,
-                        on_click=lambda e: set_chart_mode("pizza"),
-                        style=ft.ButtonStyle(
-                            bgcolor="#DBEAFE" if c_mode == "pizza" else "white",
-                        ),
-                    )
+                ft.OutlinedButton(
+                    "Gráfico Pizza",
+                    icon=ft.Icons.PIE_CHART,
+                    expand=True,
+                    on_click=lambda e: set_chart_mode("pizza"),
+                    style=ft.ButtonStyle(
+                        bgcolor="#DBEAFE" if c_mode == "pizza" else "white",
+                    ),
                 ),
-                ft.Expanded(
-                    child=ft.OutlinedButton(
-                        "Gráfico Barras",
-                        icon=ft.Icons.BAR_CHART,
-                        on_click=lambda e: set_chart_mode("barras"),
-                        style=ft.ButtonStyle(
-                            bgcolor="#DBEAFE" if c_mode == "barras" else "white",
-                        ),
-                    )
+                ft.OutlinedButton(
+                    "Gráfico Barras",
+                    icon=ft.Icons.BAR_CHART,
+                    expand=True,
+                    on_click=lambda e: set_chart_mode("barras"),
+                    style=ft.ButtonStyle(
+                        bgcolor="#DBEAFE" if c_mode == "barras" else "white",
+                    ),
                 ),
             ],
             spacing=10,
