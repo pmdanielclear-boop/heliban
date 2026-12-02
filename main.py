@@ -45,7 +45,6 @@ def month_label(ym: str) -> str:
 
 
 def normalize_date_iso(date_str: str) -> str:
-    """Converte DD-MM-YYYY ou DD/MM/YYYY para YYYY-MM-DD para ordenação e filtro."""
     s = (date_str or "").strip().replace("/", "-")
     parts = s.split("-")
     if len(parts) == 3:
@@ -57,13 +56,11 @@ def normalize_date_iso(date_str: str) -> str:
 
 
 def format_date_br(date_str: str) -> str:
-    """Exibe sempre no formato DD-MM-YYYY."""
     iso = normalize_date_iso(date_str)
     y, m, d = iso.split("-")
     return f"{d}-{m}-{y}"
 
 
-# ── Acesso ao Firebase Realtime Database ──────────────────────────────────────
 def get_transactions():
     try:
         res = requests.get(f"{FIREBASE_URL}/transactions.json", timeout=10)
@@ -122,7 +119,6 @@ def save_categories(cats: dict):
     requests.put(f"{FIREBASE_URL}/categories.json", json=cats, timeout=10)
 
 
-# ── Aplicação Principal ───────────────────────────────────────────────────────
 def main(page: ft.Page):
     page.title = "Heliban - Controle Financeiro"
     page.theme_mode = ft.ThemeMode.LIGHT
@@ -155,7 +151,6 @@ def main(page: ft.Page):
         page.snack_bar.open = True
         page.update()
 
-    # ── Formulário de Novo / Editar Lançamento ────────────────────────────────
     def open_form(tx_type: str, edit_tx: dict = None):
         cats = get_categories()
         cat_options = cats.get(tx_type, ["Outros"])
@@ -249,7 +244,6 @@ def main(page: ft.Page):
         render_view()
         show_snack("Lançamento excluído.", "#6B7280")
 
-    # ── Tela 1: Resumo ────────────────────────────────────────────────────────
     def build_summary_view():
         ym = state["selected_ym"]
         all_transactions = get_transactions()
@@ -341,7 +335,6 @@ def main(page: ft.Page):
             spacing=12,
         )
 
-        # Detecta duplicidades exatas: mesmo dia, mesmo tipo, mesma categoria e mesmo valor
         dup_counts = {}
         for t in month_transactions:
             sig = (t["date"], t["type"], t["category"], round(t["amount"], 2))
@@ -464,7 +457,6 @@ def main(page: ft.Page):
             expand=True,
         )
 
-    # ── Tela 2: Relatórios ────────────────────────────────────────────────────
     def build_reports_view():
         ym = state["selected_ym"]
         r_type = state["report_type"]
@@ -516,7 +508,7 @@ def main(page: ft.Page):
         type_buttons = ft.Row(
             [
                 ft.Expanded(
-                    child: ft.FilledButton(
+                    child=ft.FilledButton(
                         "Gastos",
                         on_click=lambda e: set_report_type("Gasto"),
                         style=ft.ButtonStyle(
@@ -526,7 +518,7 @@ def main(page: ft.Page):
                     )
                 ),
                 ft.Expanded(
-                    child: ft.FilledButton(
+                    child=ft.FilledButton(
                         "Receitas",
                         on_click=lambda e: set_report_type("Receita"),
                         style=ft.ButtonStyle(
@@ -542,7 +534,7 @@ def main(page: ft.Page):
         mode_buttons = ft.Row(
             [
                 ft.Expanded(
-                    child: ft.OutlinedButton(
+                    child=ft.OutlinedButton(
                         "Gráfico Pizza",
                         icon=ft.Icons.PIE_CHART,
                         on_click=lambda e: set_chart_mode("pizza"),
@@ -552,7 +544,7 @@ def main(page: ft.Page):
                     )
                 ),
                 ft.Expanded(
-                    child: ft.OutlinedButton(
+                    child=ft.OutlinedButton(
                         "Gráfico Barras",
                         icon=ft.Icons.BAR_CHART,
                         on_click=lambda e: set_chart_mode("barras"),
@@ -666,7 +658,6 @@ def main(page: ft.Page):
             expand=True,
         )
 
-    # ── Tela 3: Categorias ────────────────────────────────────────────────────
     def build_categories_view():
         cats = get_categories()
         new_cat_field = ft.TextField(label="Nova categoria", expand=True)
@@ -745,7 +736,6 @@ def main(page: ft.Page):
             expand=True,
         )
 
-    # ── Navegação Principal ───────────────────────────────────────────────────
     body_container = ft.Container(padding=16, expand=True)
 
     def render_view():
