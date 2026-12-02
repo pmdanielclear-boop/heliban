@@ -322,7 +322,7 @@ def main(page: ft.Page):
         action_buttons = ft.Row(
             [
                 ft.Expanded(
-                    child: ft.FilledButton(
+                    child=ft.FilledButton(
                         "Novo Gasto",
                         icon=ft.Icons.REMOVE_CIRCLE_OUTLINE,
                         on_click=lambda e: open_form("Gasto"),
