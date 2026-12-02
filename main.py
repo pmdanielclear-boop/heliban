@@ -87,19 +87,21 @@ def get_transactions():
 
 
 def add_transaction(tx_data: dict):
-    requests.post(f"{FIREBASE_URL}/transactions.json", json=tx_data, timeout=10)
+    res = requests.post(f"{FIREBASE_URL}/transactions.json", json=tx_data, timeout=10)
+    res.raise_for_status()
 
 
 def update_transaction(tid: str, tx_data: dict):
-    requests.put(f"{FIREBASE_URL}/transactions/{tid}.json", json=tx_data, timeout=10)
+    res = requests.put(f"{FIREBASE_URL}/transactions/{tid}.json", json=tx_data, timeout=10)
+    res.raise_for_status()
 
 
 def delete_transaction(tid: str):
-    requests.delete(f"{FIREBASE_URL}/transactions/{tid}.json", timeout=10)
+    res = requests.delete(f"{FIREBASE_URL}/transactions/{tid}.json", timeout=10)
+    res.raise_for_status()
 
 
 def get_categories_raw():
-    """Lê as categorias no formato original do Firebase ({id: {name, type}} ou listas)."""
     try:
         res = requests.get(f"{FIREBASE_URL}/categories.json", timeout=10)
         data = res.json()
@@ -107,7 +109,6 @@ def get_categories_raw():
             return []
 
         items = []
-        # Formato lista antiga: {"Gasto": [...], "Receita": [...]}
         if "Gasto" in data or "Receita" in data:
             for ctype in ("Gasto", "Receita"):
                 val = data.get(ctype)
@@ -120,7 +121,6 @@ def get_categories_raw():
                         items.append({"id": f"{ctype}/{cid}", "name": cname, "type": ctype, "legacy_list": False})
             return items
 
-        # Formato padrão Firebase push: {"-OySNY...": {"name": "...", "type": "Gasto"}}
         for cid, obj in data.items():
             if isinstance(obj, dict):
                 cname = obj.get("name") or obj.get("nome") or obj.get("category") or cid
@@ -144,7 +144,8 @@ def get_categories_by_type():
 
 
 def add_category_firebase(name: str, ctype: str):
-    requests.post(f"{FIREBASE_URL}/categories.json", json={"name": name, "type": ctype}, timeout=10)
+    res = requests.post(f"{FIREBASE_URL}/categories.json", json={"name": name, "type": ctype}, timeout=10)
+    res.raise_for_status()
 
 
 def delete_category_firebase(cat_item: dict):
@@ -153,9 +154,11 @@ def delete_category_firebase(cat_item: dict):
         ctype = cat_item["type"]
         if cat_item["name"] in cats[ctype]:
             cats[ctype].remove(cat_item["name"])
-        requests.put(f"{FIREBASE_URL}/categories.json", json=cats, timeout=10)
+        res = requests.put(f"{FIREBASE_URL}/categories.json", json=cats, timeout=10)
+        res.raise_for_status()
     else:
-        requests.delete(f"{FIREBASE_URL}/categories/{cat_item['id']}.json", timeout=10)
+        res = requests.delete(f"{FIREBASE_URL}/categories/{cat_item['id']}.json", timeout=10)
+        res.raise_for_status()
 
 
 # ── Aplicação Principal ───────────────────────────────────────────────────────
@@ -187,9 +190,13 @@ def main(page: ft.Page):
             page.pop_dialog()
 
     def show_snack(msg: str, color: str = "#10B981"):
-        page.snack_bar = ft.SnackBar(ft.Text(msg, color="white"), bgcolor=color)
-        page.snack_bar.open = True
-        page.update()
+        snack = ft.SnackBar(ft.Text(msg, color="white"), bgcolor=color)
+        try:
+            page.open(snack)
+        except Exception:
+            page.snack_bar = snack
+            snack.open = True
+            page.update()
 
     # ── Janela "O que deseja lançar?" (ao clicar no botão +) ──────────────────
     def open_type_selector(e=None):
@@ -237,15 +244,15 @@ def main(page: ft.Page):
         if initial_cat not in cat_options:
             cat_options = cat_options + [initial_cat]
 
-        desc_field = ft.TextField(
-            label="Descrição",
-            value=edit_tx["desc"] if is_edit else "",
-            autofocus=True,
-        )
         amount_field = ft.TextField(
             label="Valor (R$)",
             value=f"{edit_tx['amount']:.2f}" if is_edit else "",
             keyboard_type=ft.KeyboardType.NUMBER,
+            autofocus=True,
+        )
+        desc_field = ft.TextField(
+            label="Descrição (opcional)",
+            value=edit_tx["desc"] if is_edit else "",
         )
         cat_dropdown = ft.Dropdown(
             label="Categoria",
@@ -256,22 +263,40 @@ def main(page: ft.Page):
             label="Data (DD-MM-AAAA)",
             value=format_date_br(edit_tx["date"]) if is_edit else datetime.now().strftime("%d-%m-%Y"),
         )
+        error_label = ft.Text("", color="#EF4444", size=12, visible=False)
+
+        save_btn = ft.FilledButton(
+            "Salvar",
+            style=ft.ButtonStyle(
+                bgcolor="#EF4444" if tx_type == "Gasto" else "#10B981",
+                color="white",
+            ),
+        )
 
         def save_transaction(e):
-            desc = (desc_field.value or "").strip()
-            raw_val = (amount_field.value or "").replace(",", ".").strip()
+            raw_val = (amount_field.value or "").replace("R$", "").replace(",", ".").strip()
             try:
                 val = float(raw_val)
             except ValueError:
-                show_snack("Digite um valor numérico válido.", "#EF4444")
+                error_label.value = "Digite um valor numérico válido."
+                error_label.visible = True
+                page.update()
                 return
 
-            if not desc or val <= 0:
-                show_snack("Preencha a descrição e um valor maior que zero.", "#EF4444")
+            if val <= 0:
+                error_label.value = "O valor deve ser maior que zero."
+                error_label.visible = True
+                page.update()
                 return
 
-            iso_date = normalize_date_iso(date_field.value)
             chosen_cat = cat_dropdown.value or "Outros"
+            desc = (desc_field.value or "").strip() or chosen_cat
+            iso_date = normalize_date_iso(date_field.value)
+
+            save_btn.text = "Salvando..."
+            save_btn.disabled = True
+            error_label.visible = False
+            page.update()
 
             payload = {
                 "type": tx_type,
@@ -281,15 +306,25 @@ def main(page: ft.Page):
                 "date": iso_date,
             }
 
-            if is_edit:
-                update_transaction(edit_tx["id"], payload)
-            else:
-                add_transaction(payload)
+            try:
+                if is_edit:
+                    update_transaction(edit_tx["id"], payload)
+                else:
+                    add_transaction(payload)
+            except Exception as ex:
+                save_btn.text = "Salvar"
+                save_btn.disabled = False
+                error_label.value = f"Erro de conexão: {ex}"
+                error_label.visible = True
+                page.update()
+                return
 
             state["selected_ym"] = iso_date[:7]
             close_dialog()
             render_view()
             show_snack("Lançamento atualizado!" if is_edit else "Lançamento salvo com sucesso!")
+
+        save_btn.on_click = save_transaction
 
         main_dialog.title = ft.Text(
             f"{'Editar' if is_edit else 'Novo'} {tx_type}",
@@ -297,29 +332,25 @@ def main(page: ft.Page):
             color="#EF4444" if tx_type == "Gasto" else "#10B981",
         )
         main_dialog.content = ft.Column(
-            [desc_field, amount_field, cat_dropdown, date_field],
+            [amount_field, desc_field, cat_dropdown, date_field, error_label],
             tight=True,
             spacing=12,
             width=320,
         )
         main_dialog.actions = [
             ft.TextButton("Cancelar", on_click=close_dialog),
-            ft.FilledButton(
-                "Salvar",
-                on_click=save_transaction,
-                style=ft.ButtonStyle(
-                    bgcolor="#EF4444" if tx_type == "Gasto" else "#10B981",
-                    color="white",
-                ),
-            ),
+            save_btn,
         ]
         main_dialog.actions_alignment = ft.MainAxisAlignment.END
         present_main_dialog()
 
     def handle_delete_tx(tid: str):
-        delete_transaction(tid)
-        render_view()
-        show_snack("Lançamento excluído.", "#6B7280")
+        try:
+            delete_transaction(tid)
+            render_view()
+            show_snack("Lançamento excluído.", "#6B7280")
+        except Exception:
+            show_snack("Erro ao excluir. Verifique sua conexão.", "#EF4444")
 
     # ── Tela 1: Resumo ────────────────────────────────────────────────────────
     def build_summary_view():
@@ -730,14 +761,20 @@ def main(page: ft.Page):
                 return
             exists = any(c["name"].lower() == name.lower() and c["type"] == ctype for c in raw_cats)
             if not exists:
-                add_category_firebase(name, ctype)
-                render_view()
-                show_snack(f"Categoria '{name}' adicionada!")
+                try:
+                    add_category_firebase(name, ctype)
+                    render_view()
+                    show_snack(f"Categoria '{name}' adicionada!")
+                except Exception:
+                    show_snack("Erro ao adicionar categoria.", "#EF4444")
 
         def handle_remove_cat(item: dict):
-            delete_category_firebase(item)
-            render_view()
-            show_snack(f"Categoria '{item['name']}' removida.", "#6B7280")
+            try:
+                delete_category_firebase(item)
+                render_view()
+                show_snack(f"Categoria '{item['name']}' removida.", "#6B7280")
+            except Exception:
+                show_snack("Erro ao remover categoria.", "#EF4444")
 
         def make_cat_section(title: str, is_gasto: bool, color: str):
             filtered_items = [
