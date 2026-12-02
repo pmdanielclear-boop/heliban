@@ -330,7 +330,7 @@ def main(page: ft.Page):
                     )
                 ),
                 ft.Expanded(
-                    child: ft.FilledButton(
+                    child=ft.FilledButton(
                         "Nova Receita",
                         icon=ft.Icons.ADD_CIRCLE_OUTLINE,
                         on_click=lambda e: open_form("Receita"),
