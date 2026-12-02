@@ -61,6 +61,7 @@ def format_date_br(date_str: str) -> str:
     return f"{d}-{m}-{y}"
 
 
+# ── Acesso ao Firebase Realtime Database ──────────────────────────────────────
 def get_transactions():
     try:
         res = requests.get(f"{FIREBASE_URL}/transactions.json", timeout=10)
@@ -73,11 +74,11 @@ def get_transactions():
                 continue
             txs.append({
                 "id": tid,
-                "type": item.get("type", "Gasto"),
-                "desc": item.get("desc", ""),
-                "amount": float(item.get("amount", 0.0)),
-                "category": item.get("category", "Outros"),
-                "date": normalize_date_iso(item.get("date", "")),
+                "type": item.get("type") or item.get("tipo") or "Gasto",
+                "desc": item.get("desc") or item.get("descricao") or "",
+                "amount": float(item.get("amount") or item.get("valor") or 0.0),
+                "category": item.get("category") or item.get("categoria") or "Outros",
+                "date": normalize_date_iso(item.get("date") or item.get("data") or ""),
             })
         txs.sort(key=lambda x: x["date"], reverse=True)
         return txs
@@ -97,28 +98,67 @@ def delete_transaction(tid: str):
     requests.delete(f"{FIREBASE_URL}/transactions/{tid}.json", timeout=10)
 
 
-def get_categories():
-    default_cats = {
-        "Gasto": ["Alimentação", "Transporte", "Moradia", "Lazer", "Saúde", "Outros"],
-        "Receita": ["Salário", "Freelance", "Vendas", "Investimentos", "Outros"],
-    }
+def get_categories_raw():
+    """Lê as categorias no formato original do Firebase ({id: {name, type}} ou listas)."""
     try:
         res = requests.get(f"{FIREBASE_URL}/categories.json", timeout=10)
         data = res.json()
         if not data or not isinstance(data, dict):
-            return default_cats
-        return {
-            "Gasto": data.get("Gasto", default_cats["Gasto"]),
-            "Receita": data.get("Receita", default_cats["Receita"]),
-        }
+            return []
+
+        items = []
+        # Formato lista antiga: {"Gasto": [...], "Receita": [...]}
+        if "Gasto" in data or "Receita" in data:
+            for ctype in ("Gasto", "Receita"):
+                val = data.get(ctype)
+                if isinstance(val, list):
+                    for idx, name in enumerate(val):
+                        items.append({"id": f"{ctype}_{idx}", "name": str(name), "type": ctype, "legacy_list": True})
+                elif isinstance(val, dict):
+                    for cid, obj in val.items():
+                        cname = obj.get("name") or obj.get("nome") or str(obj) if isinstance(obj, dict) else str(obj)
+                        items.append({"id": f"{ctype}/{cid}", "name": cname, "type": ctype, "legacy_list": False})
+            return items
+
+        # Formato padrão Firebase push: {"-OySNY...": {"name": "...", "type": "Gasto"}}
+        for cid, obj in data.items():
+            if isinstance(obj, dict):
+                cname = obj.get("name") or obj.get("nome") or obj.get("category") or cid
+                ctype = obj.get("type") or obj.get("tipo") or "Gasto"
+                items.append({"id": cid, "name": str(cname), "type": str(ctype), "legacy_list": False})
+            elif isinstance(obj, str):
+                items.append({"id": cid, "name": obj, "type": "Gasto", "legacy_list": False})
+        return items
     except Exception:
-        return default_cats
+        return []
 
 
-def save_categories(cats: dict):
-    requests.put(f"{FIREBASE_URL}/categories.json", json=cats, timeout=10)
+def get_categories_by_type():
+    items = get_categories_raw()
+    gastos = [i["name"] for i in items if i["type"].lower().startswith("gast") or i["type"].lower().startswith("desp")]
+    receitas = [i["name"] for i in items if i["type"].lower().startswith("rec")]
+    return {
+        "Gasto": gastos if gastos else ["Alimentação", "Transporte", "Moradia", "Lazer", "Saúde", "Outros"],
+        "Receita": receitas if receitas else ["Salário", "Freelance", "Vendas", "Investimentos", "Outros"],
+    }
 
 
+def add_category_firebase(name: str, ctype: str):
+    requests.post(f"{FIREBASE_URL}/categories.json", json={"name": name, "type": ctype}, timeout=10)
+
+
+def delete_category_firebase(cat_item: dict):
+    if cat_item.get("legacy_list"):
+        cats = get_categories_by_type()
+        ctype = cat_item["type"]
+        if cat_item["name"] in cats[ctype]:
+            cats[ctype].remove(cat_item["name"])
+        requests.put(f"{FIREBASE_URL}/categories.json", json=cats, timeout=10)
+    else:
+        requests.delete(f"{FIREBASE_URL}/categories/{cat_item['id']}.json", timeout=10)
+
+
+# ── Aplicação Principal ───────────────────────────────────────────────────────
 def main(page: ft.Page):
     page.title = "Heliban - Controle Financeiro"
     page.theme_mode = ft.ThemeMode.LIGHT
@@ -151,8 +191,45 @@ def main(page: ft.Page):
         page.snack_bar.open = True
         page.update()
 
+    # ── Janela "O que deseja lançar?" (ao clicar no botão +) ──────────────────
+    def open_type_selector(e=None):
+        main_dialog.title = ft.Text("O que deseja lançar?", weight=ft.FontWeight.BOLD, size=18)
+        main_dialog.content = ft.Column(
+            [
+                ft.Text("Escolha o tipo de movimentação:", size=13, color="#6B7280"),
+                ft.Row(
+                    [
+                        ft.FilledButton(
+                            "Receita",
+                            icon=ft.Icons.ARROW_UPWARD,
+                            expand=True,
+                            on_click=lambda ev: open_form("Receita"),
+                            style=ft.ButtonStyle(bgcolor="#10B981", color="white", padding=16),
+                        ),
+                        ft.FilledButton(
+                            "Gasto",
+                            icon=ft.Icons.ARROW_DOWNWARD,
+                            expand=True,
+                            on_click=lambda ev: open_form("Gasto"),
+                            style=ft.ButtonStyle(bgcolor="#EF4444", color="white", padding=16),
+                        ),
+                    ],
+                    spacing=12,
+                ),
+            ],
+            tight=True,
+            spacing=14,
+            width=300,
+        )
+        main_dialog.actions = [
+            ft.TextButton("Cancelar", on_click=close_dialog),
+        ]
+        main_dialog.actions_alignment = ft.MainAxisAlignment.END
+        present_main_dialog()
+
+    # ── Formulário de Novo / Editar Lançamento ────────────────────────────────
     def open_form(tx_type: str, edit_tx: dict = None):
-        cats = get_categories()
+        cats = get_categories_by_type()
         cat_options = cats.get(tx_type, ["Outros"])
         is_edit = edit_tx is not None
 
@@ -244,6 +321,7 @@ def main(page: ft.Page):
         render_view()
         show_snack("Lançamento excluído.", "#6B7280")
 
+    # ── Tela 1: Resumo ────────────────────────────────────────────────────────
     def build_summary_view():
         ym = state["selected_ym"]
         all_transactions = get_transactions()
@@ -311,26 +389,6 @@ def main(page: ft.Page):
             bgcolor="#1E3A8A",
             border_radius=16,
             padding=18,
-        )
-
-        action_buttons = ft.Row(
-            [
-                ft.FilledButton(
-                    "Novo Gasto",
-                    icon=ft.Icons.REMOVE_CIRCLE_OUTLINE,
-                    expand=True,
-                    on_click=lambda e: open_form("Gasto"),
-                    style=ft.ButtonStyle(bgcolor="#EF4444", color="white", padding=14),
-                ),
-                ft.FilledButton(
-                    "Nova Receita",
-                    icon=ft.Icons.ADD_CIRCLE_OUTLINE,
-                    expand=True,
-                    on_click=lambda e: open_form("Receita"),
-                    style=ft.ButtonStyle(bgcolor="#10B981", color="white", padding=14),
-                ),
-            ],
-            spacing=12,
         )
 
         dup_counts = {}
@@ -446,15 +504,17 @@ def main(page: ft.Page):
             bgcolor="white",
             border_radius=16,
             padding=14,
+            margin=ft.Margin.only(bottom=72),
         )
 
         return ft.Column(
-            [month_selector, balance_card, action_buttons, history_card],
+            [month_selector, balance_card, history_card],
             spacing=14,
             scroll=ft.ScrollMode.AUTO,
             expand=True,
         )
 
+    # ── Tela 2: Relatórios ────────────────────────────────────────────────────
     def build_reports_view():
         ym = state["selected_ym"]
         r_type = state["report_type"]
@@ -643,6 +703,7 @@ def main(page: ft.Page):
             bgcolor="white",
             border_radius=16,
             padding=16,
+            margin=ft.Margin.only(bottom=72),
         )
 
         return ft.Column(
@@ -652,8 +713,9 @@ def main(page: ft.Page):
             expand=True,
         )
 
+    # ── Tela 3: Categorias ────────────────────────────────────────────────────
     def build_categories_view():
-        cats = get_categories()
+        raw_cats = get_categories_raw()
         new_cat_field = ft.TextField(label="Nova categoria", expand=True)
         cat_type_dropdown = ft.Dropdown(
             value="Gasto",
@@ -666,26 +728,28 @@ def main(page: ft.Page):
             ctype = cat_type_dropdown.value or "Gasto"
             if not name:
                 return
-            if name not in cats[ctype]:
-                cats[ctype].append(name)
-                save_categories(cats)
+            exists = any(c["name"].lower() == name.lower() and c["type"] == ctype for c in raw_cats)
+            if not exists:
+                add_category_firebase(name, ctype)
                 render_view()
                 show_snack(f"Categoria '{name}' adicionada!")
 
-        def handle_remove_cat(ctype: str, name: str):
-            if name in cats[ctype] and len(cats[ctype]) > 1:
-                cats[ctype].remove(name)
-                save_categories(cats)
-                render_view()
-                show_snack(f"Categoria '{name}' removida.", "#6B7280")
+        def handle_remove_cat(item: dict):
+            delete_category_firebase(item)
+            render_view()
+            show_snack(f"Categoria '{item['name']}' removida.", "#6B7280")
 
-        def make_cat_section(title: str, ctype: str, color: str):
+        def make_cat_section(title: str, is_gasto: bool, color: str):
+            filtered_items = [
+                c for c in raw_cats
+                if (c["type"].lower().startswith("gast") or c["type"].lower().startswith("desp")) == is_gasto
+            ]
             chips = [
                 ft.Chip(
-                    label=ft.Text(c),
-                    on_delete=lambda e, ct=ctype, cn=c: handle_remove_cat(ct, cn),
+                    label=ft.Text(c["name"]),
+                    on_delete=lambda e, item=c: handle_remove_cat(item),
                 )
-                for c in cats[ctype]
+                for c in filtered_items
             ]
             return ft.Container(
                 content=ft.Column(
@@ -722,14 +786,15 @@ def main(page: ft.Page):
         return ft.Column(
             [
                 add_card,
-                make_cat_section("Categorias de Gastos", "Gasto", "#EF4444"),
-                make_cat_section("Categorias de Receitas", "Receita", "#10B981"),
+                make_cat_section("Categorias de Gastos", True, "#EF4444"),
+                make_cat_section("Categorias de Receitas", False, "#10B981"),
             ],
             spacing=14,
             scroll=ft.ScrollMode.AUTO,
             expand=True,
         )
 
+    # ── Navegação Principal + Botão Flutuante (+) ─────────────────────────────
     body_container = ft.Container(padding=16, expand=True)
 
     def render_view():
@@ -755,6 +820,13 @@ def main(page: ft.Page):
             ft.NavigationBarDestination(icon=ft.Icons.PIE_CHART_OUTLINE, selected_icon=ft.Icons.PIE_CHART, label="Relatórios"),
             ft.NavigationBarDestination(icon=ft.Icons.CATEGORY_OUTLINED, selected_icon=ft.Icons.CATEGORY, label="Categorias"),
         ],
+    )
+
+    page.floating_action_button = ft.FloatingActionButton(
+        icon=ft.Icons.ADD,
+        bgcolor="#1E3A8A",
+        foreground_color="white",
+        on_click=open_type_selector,
     )
 
     page.appbar = ft.AppBar(
