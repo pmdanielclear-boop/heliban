@@ -244,6 +244,9 @@ def main(page: ft.Page):
         if initial_cat not in cat_options:
             cat_options = cat_options + [initial_cat]
 
+        initial_iso = normalize_date_iso(edit_tx["date"]) if is_edit else datetime.now().strftime("%Y-%m-%d")
+        selected_date_holder = {"iso": initial_iso}
+
         amount_field = ft.TextField(
             label="Valor (R$)",
             value=f"{edit_tx['amount']:.2f}" if is_edit else "",
@@ -259,10 +262,56 @@ def main(page: ft.Page):
             value=initial_cat,
             options=[ft.dropdown.Option(c) for c in cat_options],
         )
-        date_field = ft.TextField(
-            label="Data (DD-MM-AAAA)",
-            value=format_date_br(edit_tx["date"]) if is_edit else datetime.now().strftime("%d-%m-%Y"),
+
+        date_text = ft.Text(
+            f"Data: {format_date_br(initial_iso)}",
+            size=14,
+            weight=ft.FontWeight.W_500,
+            color="#1F2937",
         )
+
+        def on_date_picked(e):
+            if e.control.value:
+                picked = e.control.value
+                selected_date_holder["iso"] = picked.strftime("%Y-%m-%d")
+                date_text.value = f"Data: {picked.strftime('%d-%m-%Y')}"
+                page.update()
+
+        y_init, m_init, d_init = map(int, initial_iso.split("-"))
+        date_picker = ft.DatePicker(
+            first_date=datetime(2020, 1, 1),
+            last_date=datetime(2035, 12, 31),
+            value=datetime(y_init, m_init, d_init),
+            on_change=on_date_picked,
+        )
+
+        def trigger_date_picker(e):
+            try:
+                page.open(date_picker)
+            except Exception:
+                if date_picker not in page.overlay:
+                    page.overlay.append(date_picker)
+                date_picker.open = True
+                page.update()
+
+        date_selector_box = ft.Container(
+            content=ft.Row(
+                [
+                    ft.Row([
+                        ft.Icon(ft.Icons.CALENDAR_MONTH, color="#1E3A8A", size=20),
+                        date_text,
+                    ], spacing=10),
+                    ft.Text("Alterar", color="#1E3A8A", size=12, weight=ft.FontWeight.BOLD),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+            border=ft.Border.all(1, "#9CA3AF"),
+            border_radius=8,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=14),
+            ink=True,
+            on_click=trigger_date_picker,
+        )
+
         error_label = ft.Text("", color="#EF4444", size=12, visible=False)
 
         save_btn = ft.FilledButton(
@@ -291,7 +340,7 @@ def main(page: ft.Page):
 
             chosen_cat = cat_dropdown.value or "Outros"
             desc = (desc_field.value or "").strip() or chosen_cat
-            iso_date = normalize_date_iso(date_field.value)
+            iso_date = selected_date_holder["iso"]
 
             save_btn.text = "Salvando..."
             save_btn.disabled = True
@@ -332,7 +381,7 @@ def main(page: ft.Page):
             color="#EF4444" if tx_type == "Gasto" else "#10B981",
         )
         main_dialog.content = ft.Column(
-            [amount_field, desc_field, cat_dropdown, date_field, error_label],
+            [amount_field, desc_field, cat_dropdown, date_selector_box, error_label],
             tight=True,
             spacing=12,
             width=320,
