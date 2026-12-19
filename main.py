@@ -109,19 +109,19 @@ def get_categories_raw():
             return []
 
         items = []
-        if "Gasto" in data or "Receita" in data:
-            for ctype in ("Gasto", "Receita"):
-                val = data.get(ctype)
-                if isinstance(val, list):
-                    for idx, name in enumerate(val):
-                        items.append({"id": f"{ctype}_{idx}", "name": str(name), "type": ctype, "legacy_list": True})
-                elif isinstance(val, dict):
-                    for cid, obj in val.items():
-                        cname = obj.get("name") or obj.get("nome") or str(obj) if isinstance(obj, dict) else str(obj)
-                        items.append({"id": f"{ctype}/{cid}", "name": cname, "type": ctype, "legacy_list": False})
-            return items
-
         for cid, obj in data.items():
+            # Formato de grupos antigos: "Gasto": {...} e "Receita": {...}
+            if cid in ("Gasto", "Receita"):
+                if isinstance(obj, list):
+                    for idx, name in enumerate(obj):
+                        items.append({"id": f"{cid}_{idx}", "name": str(name), "type": cid, "legacy_list": True})
+                elif isinstance(obj, dict):
+                    for sub_id, sub_obj in obj.items():
+                        cname = sub_obj.get("name") or sub_obj.get("nome") or str(sub_obj) if isinstance(sub_obj, dict) else str(sub_obj)
+                        items.append({"id": f"{cid}/{sub_id}", "name": cname, "type": cid, "legacy_list": False})
+                continue
+
+            # Formato novo salvo pelo app: "-P9B...": {"name": "...", "type": "Gasto/Receita"}
             if isinstance(obj, dict):
                 cname = obj.get("name") or obj.get("nome") or obj.get("category") or cid
                 ctype = obj.get("type") or obj.get("tipo") or "Gasto"
