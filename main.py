@@ -802,28 +802,55 @@ def main(page: ft.Page):
             width=120,
             options=[ft.dropdown.Option("Gasto"), ft.dropdown.Option("Receita")],
         )
+        cat_status = ft.Text("", size=12, color="#EF4444", visible=False)
 
         def handle_add_cat(e):
             name = (new_cat_field.value or "").strip()
             ctype = cat_type_dropdown.value or "Gasto"
             if not name:
+                cat_status.value = "Digite o nome da categoria."
+                cat_status.color = "#EF4444"
+                cat_status.visible = True
+                page.update()
                 return
-            exists = any(c["name"].lower() == name.lower() and c["type"] == ctype for c in raw_cats)
-            if not exists:
-                try:
-                    add_category_firebase(name, ctype)
-                    render_view()
-                    show_snack(f"Categoria '{name}' adicionada!")
-                except Exception:
-                    show_snack("Erro ao adicionar categoria.", "#EF4444")
+
+            exists = any(
+                c["name"].strip().lower() == name.lower()
+                and (
+                    (ctype == "Gasto" and (c["type"].lower().startswith("gast") or c["type"].lower().startswith("desp")))
+                    or (ctype == "Receita" and c["type"].lower().startswith("rec"))
+                )
+                for c in raw_cats
+            )
+            if exists:
+                cat_status.value = f"A categoria '{name}' já existe."
+                cat_status.color = "#F59E0B"
+                cat_status.visible = True
+                page.update()
+                return
+
+            try:
+                add_category_firebase(name, ctype)
+                new_cat_field.value = ""
+                cat_status.visible = False
+                render_view()
+                show_snack(f"Categoria '{name}' adicionada!")
+            except Exception as ex:
+                cat_status.value = f"Erro ao salvar no Firebase: {ex}"
+                cat_status.color = "#EF4444"
+                cat_status.visible = True
+                page.update()
 
         def handle_remove_cat(item: dict):
             try:
                 delete_category_firebase(item)
                 render_view()
                 show_snack(f"Categoria '{item['name']}' removida.", "#6B7280")
-            except Exception:
-                show_snack("Erro ao remover categoria.", "#EF4444")
+            except Exception as ex:
+                cat_status.value = f"Erro ao remover: {ex}"
+                cat_status.color = "#EF4444"
+                cat_status.visible = True
+                page.update()
 
         def make_cat_section(title: str, is_gasto: bool, color: str):
             filtered_items = [
@@ -855,6 +882,7 @@ def main(page: ft.Page):
                 [
                     ft.Text("Adicionar Categoria", size=15, weight=ft.FontWeight.BOLD),
                     ft.Row([new_cat_field, cat_type_dropdown], spacing=8),
+                    cat_status,
                     ft.FilledButton(
                         "Cadastrar",
                         icon=ft.Icons.ADD,
